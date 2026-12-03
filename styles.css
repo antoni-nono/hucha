@@ -510,3 +510,7 @@ select, .field select, .rv select {
 .extra-row { display: flex; justify-content: center; margin-bottom: 8px; }
 .extra-chip { flex-direction: row; font-size: 14px; }
 .extra-chip.nudge { box-shadow: inset 0 0 0 2px var(--accent); }
+
+/* Ánimo cuando el mes o el día se estiran */
+.cheer { margin-top: 14px; padding: 12px 14px; border-radius: 16px; background: var(--accent-soft); color: var(--text); font-size: 15px; line-height: 1.45; text-align: center; }
+.cheer b { color: var(--accent); }

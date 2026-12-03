@@ -785,6 +785,49 @@ function listRows(arr) {
 const byRecent = (a, b) => (b.date.localeCompare(a.date)) || (b.ts - a.ts);
 
 /* =====================================================================
+   Ánimo cuando el mes o el día se estiran
+   Una sola frase, que cambia cada día. Primero las que salen de tus
+   números (solo si son verdad), luego frases generales. Nunca se dice
+   cuánto te has pasado.
+   ===================================================================== */
+const CHEER_MONTH = [
+  'Un mes apretado lo tiene cualquiera. No dice nada de ti.',
+  'Un mes no hace un año. El siguiente empieza limpio.',
+  'Lo importante no es no pasarse nunca, sino seguir mirando. Y aquí sigues.',
+  'Vas mejor de lo que crees: sigues apuntando cuando cuesta.',
+];
+const CHEER_DAY = [
+  'Un día alto se reparte solo entre los que quedan. Nada más.',
+  'Hay días así. Tu cifra de mañana ya está recalculada.',
+  'Un día no cambia el mes. Sigues en marcha.',
+];
+function cheerHTML({ mode, p, all, current }) {
+  const s = state.settings, t = todayISO(), lines = [];
+  const first = !!(s.startedOn && s.startedOn > p.start && s.startedOn <= p.end);
+  // Lo que aún conservas de lo que cobras (solo si es positivo)
+  if (mode !== 'day' && s.income > 0 && !first) {
+    const left = s.income - sum(all) - (current ? pendingRecurring(p) : 0);
+    if (left >= 5) lines.push(current
+      ? `Aun así, este mes todavía conservas <b>${moneyR(left)}</b> de lo que cobras. Repetido cada mes, serían <b>${moneyR(left * 12)}</b> en un año 🐷`
+      : `Aun así, ese mes te quedaron <b>${moneyR(left)}</b> sin gastar. Repetido cada mes, serían <b>${moneyR(left * 12)}</b> en un año 🐷`);
+  }
+  if (current) {
+    // Menos que el mes pasado a estas alturas (en el día a día)
+    const prevP = periodRange(-1), prev = daily(inRange(prevP));
+    const base = sum(prev.filter(e => e.date <= addDays(prevP.start, diffDays(p.start, t))));
+    if (prev.length && base > 0 && sum(daily(all)) < base) lines.push('Aunque vaya justo, vas gastando <b>menos que el mes pasado</b> a estas alturas 👏');
+    const logged = [...loggedDays()].filter(d => d >= p.start && d <= t).length;
+    if (logged >= 3) lines.push(`Llevas <b>${logged} días</b> apuntando este mes. Mirar tus cuentas cuando aprietan es lo más difícil, y lo estás haciendo.`);
+  }
+  if (all.some(e => e.extra)) lines.push(current
+    ? 'Han salido imprevistos. Eso no es gastar mal: es que la vida a veces cuesta dinero.'
+    : 'Ese mes hubo imprevistos. Pasa: la vida a veces cuesta dinero.');
+  lines.push(...(mode === 'day' ? CHEER_DAY : CHEER_MONTH));
+  const n = Math.floor(fromISO(t).getTime() / 864e5);
+  return `<div class="cheer">💛 ${lines[n % lines.length]}</div>`;
+}
+
+/* =====================================================================
    Vista: HOY
    ===================================================================== */
 function viewHoy() {
@@ -810,7 +853,7 @@ function viewHoy() {
     if (stretched) {
       const nx = fromISO(addDays(b.p.end, 1));
       label = 'Hoy llevas'; big = moneyR(b.spentToday);
-      sub = `Este mes se ha estirado, y está bien: pasa. Apunta igual, que sirve para ver en qué se va.<br>El ${nx.getDate()} de ${MONTHS[nx.getMonth()]} empiezas de cero 🌱`;
+      sub = `Este mes se ha estirado. Apunta igual: sirve para ver en qué se va.<br>El ${nx.getDate()} de ${MONTHS[nx.getMonth()]} empiezas de cero 🌱`;
     } else if (b.todayLeft < 0) {
       const left = b.daysLeft - 1;
       label = 'Mañana puedes gastar'; big = moneyR(b.remaining / left);
@@ -827,6 +870,7 @@ function viewHoy() {
       ${stretched ? '' : `<div class="bar"><i style="width:${pct}%"></i></div>
       <div class="bar-legend"><span>Gastado ${moneyR(b.spent)}</span><span>de ${moneyR(b.budget)}</span></div>`}
       ${b.extra ? `<div class="extra-note">🌧️ Imprevistos este mes: <b>${moneyR(b.extra)}</b> · van aparte</div>` : ''}
+      ${stretched || b.todayLeft < 0 ? cheerHTML({ mode: stretched ? 'month' : 'day', p: b.p, all: inRange(b.p), current: true }) : ''}
     </section>`;
   } else {
     html += `<section class="card hero"><div class="label">Este mes llevas</div><div class="big-number">${moneyR(b.spent)}</div>
@@ -906,6 +950,7 @@ function viewMes() {
   html += `<section class="card hero"><div class="label">Gastado</div><div class="big-number">${money(total)}</div>${cmp}
     ${extraTot ? `<div class="extra-note">🌧️ ${moneyR(extraTot)} fueron imprevistos · van aparte</div>` : ''}
     ${budget ? `<div class="bar" style="margin-top:14px"><i style="width:${Math.min(100, dayTot / budget * 100)}%"></i></div><div class="bar-legend"><span>${dayTot <= budget ? `${Math.round(dayTot / budget * 100)} % del presupuesto` : 'Mes apretado, sin drama'}</span><span>${extraTot ? 'día a día · ' : ''}${moneyR(budget)}</span></div>` : ''}
+    ${budget && dayTot > budget ? cheerHTML({ mode: 'month', p, all: ex, current: off === 0 }) : ''}
   </section>`;
 
   if (!ex.length) return html + `<section class="card empty"><div class="empty-emoji">📭</div><p>No hay gastos en este periodo.</p></section>`;
