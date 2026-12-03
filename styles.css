@@ -170,7 +170,7 @@ p { margin: 0 0 12px; }
 .month-nav b { font-size: 18px; }
 .month-nav button { width: 44px; height: 44px; border-radius: 50%; background: var(--card); box-shadow: var(--shadow); font-size: 22px; }
 .cmp { display: inline-block; font-weight: 700; font-size: 14px; padding: 4px 10px; border-radius: 99px; }
-.cmp.up { background: var(--warn-soft); color: var(--warn); }
+.cmp.up { background: var(--track); color: var(--muted); }
 .cmp.down { background: var(--good-soft); color: var(--good); }
 .donut-wrap { position: relative; width: 190px; margin: 6px auto 12px; }
 .donut { width: 100%; display: block; }
@@ -503,3 +503,10 @@ select, .field select, .rv select {
 /* Editar gasto: tipos de ocio */
 .edit-subs { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
 .edit-subs .chip { flex-direction: row; gap: 4px; font-size: 14px; }
+
+/* Imprevistos: van aparte, sin dramas */
+.extra-note { margin-top: 10px; font-size: 14px; color: var(--muted); text-align: center; }
+.extra-note b { color: var(--text); }
+.extra-row { display: flex; justify-content: center; margin-bottom: 8px; }
+.extra-chip { flex-direction: row; font-size: 14px; }
+.extra-chip.nudge { box-shadow: inset 0 0 0 2px var(--accent); }

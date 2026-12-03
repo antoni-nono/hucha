@@ -269,7 +269,7 @@ function loadScript(src) {
 const DEFAULT = () => ({
   v: 1,
   settings: { income: 0, saveGoal: 0, startDay: 1, hoursMonth: 160, onboarded: false, lastBackup: null },
-  expenses: [],   // {id, amount, cat, note, date, ts, source, recurringId?}
+  expenses: [],   // {id, amount, cat, note, date, ts, source, recurringId?, sub?, extra?}  extra = imprevisto (va aparte)
   recurring: [],  // {id, name, amount, cat, day, created}
   goals: [],      // {id, name, emoji, target, saved, created}
   wishlist: [],   // {id, name, price, created, waitH, status: waiting|bought|resisted, decided}
@@ -334,6 +334,8 @@ function periodRange(offset = 0, refISO = todayISO()) {
   return { start, end, days: diffDays(start, end) + 1, key: start, label };
 }
 const inRange = p => state.expenses.filter(e => e.date >= p.start && e.date <= p.end);
+/** Imprevistos y gastos gordos: van aparte, no cuentan en el día a día. */
+const daily = arr => arr.filter(e => !e.extra);
 
 function recurringDateIn(r, p) {
   const s = fromISO(p.start);
@@ -380,15 +382,16 @@ function periodBudget(p) {
 
 function budgetInfo() {
   const s = state.settings, p = periodRange(0), t = todayISO();
-  const ex = inRange(p), spent = sum(ex), spentToday = sum(ex.filter(e => e.date === t));
+  const all = inRange(p), ex = daily(all), spent = sum(ex), spentToday = sum(ex.filter(e => e.date === t));
+  const extra = sum(all.filter(e => e.extra));
   const budget = periodBudget(p);
   const firstMonth = !!(s.startedOn && s.startedOn > p.start && s.startedOn <= p.end);
   const pending = pendingRecurring(p);
   const daysLeft = diffDays(t, p.end) + 1;
   const remaining = budget - spent - pending;
   const startOfDay = budget - (spent - spentToday) - pending;
-  const daily = startOfDay / daysLeft;
-  return { p, budget, spent, spentToday, pending, daysLeft, remaining, daily, todayLeft: daily - spentToday, hasBudget: budget > 0, firstMonth };
+  const perDay = startOfDay / daysLeft;
+  return { p, budget, spent, spentToday, pending, daysLeft, remaining, daily: perDay, todayLeft: perDay - spentToday, hasBudget: budget > 0, firstMonth, extra };
 }
 
 const HABIT_SOURCES = ['manual', 'ocr', 'paste', 'wish', 'ia'];
@@ -420,7 +423,7 @@ function noSpendDays() {
    Semanas de lunes a domingo. Sin gastos fijos: así se ven los hábitos.
    ===================================================================== */
 const weekStart = (iso = todayISO()) => addDays(iso, -((fromISO(iso).getDay() + 6) % 7));
-const habitExp = (from, to) => state.expenses.filter(e => e.source !== 'fijo' && e.date >= from && e.date <= to);
+const habitExp = (from, to) => state.expenses.filter(e => e.source !== 'fijo' && !e.extra && e.date >= from && e.date <= to);
 const round5 = n => Math.max(5, Math.round(n / 5) * 5);
 
 function weekStats(mon) {
@@ -479,8 +482,9 @@ function weeklyCardHTML() {
     body = `<div class="week-dots">${[...Array(g.target)].map((_, i) => `<i class="${i < p.v ? 'on' : ''}"></i>`).join('')}</div>
       <div class="muted small">${p.done ? '¡Conseguido! ✨' : `Llevas ${p.v} de ${g.target}. Marca "Hoy no he gastado nada" cuando toque.`}</div>`;
   } else {
-    body = `<div class="bar" style="margin:10px 0 6px"><i style="width:${Math.min(100, p.v / p.max * 100)}%;${p.over ? 'background:var(--warn)' : ''}"></i></div>
-      <div class="muted small">${p.over ? `Te has pasado ${money(p.v - p.max)}. No pasa nada: lo importante es saberlo 💛` : `Llevas ${money(p.v)} · te quedan ${money(p.max - p.v)}`}</div>`;
+    body = p.over ? `<div class="muted small" style="margin-top:6px">Esta semana se ha estirado un poco, y está bien: pasa. El lunes, semana nueva 🌱</div>`
+      : `<div class="bar" style="margin:10px 0 6px"><i style="width:${Math.min(100, p.v / p.max * 100)}%"></i></div>
+      <div class="muted small">Llevas ${money(p.v)} · te quedan ${money(p.max - p.v)}</div>`;
   }
   return `<section class="card"><div class="week-goal-head"><b>🎯 Esta semana: ${esc(g.label)}</b><button class="btn link" data-action="weekOpen">Ver resumen</button></div>${body}</section>`;
 }
@@ -517,7 +521,7 @@ function weekHTML() {
         : `${moneyR(diff)} más que la semana anterior. Sin drama: para eso lo miramos.`;
     }
     body = `<h2>La semana pasada gastaste</h2><div class="big-number">${moneyR(w.total)}</div>
-      <p class="muted small">Sin contar gastos fijos. ${cmp}</p>
+      <p class="muted small">Sin contar gastos fijos ni imprevistos. ${cmp}</p>
       <div class="week-bars">${w.perDay.map(x => `<div><i style="height:${Math.max(4, x.v / max * 100)}%;${x.v ? '' : 'opacity:.35'}"></i><span>${'LMXJVSD'[(fromISO(x.d).getDay() + 6) % 7]}</span></div>`).join('')}</div>`;
   } else if (step === 1) {
     body = `<h2>¿Dónde se fue?</h2>${w.cats.length ? `<div class="week-cats">${w.cats.slice(0, 3).map(([c, v]) => `<div class="week-cat"><span class="ico" style="background:${catOf(c).color}22">${catOf(c).emoji}</span>
@@ -571,19 +575,19 @@ function detectSubscriptions() {
 function computeInsights() {
   const out = [];
   if (state.expenses.length < 5) return out;
-  const t = todayISO(), p = periodRange(0), cur = inRange(p);
+  const t = todayISO(), p = periodRange(0), cur = daily(inRange(p));
   const variable = cur.filter(e => e.source !== 'fijo');
   const elapsed = diffDays(p.start, t) + 1, frac = elapsed / p.days;
   const monthly = tot => (elapsed >= 7 ? tot / frac : tot);
   const b = budgetInfo();
 
   // Ritmo del mes
-  if (b.hasBudget && elapsed >= 5 && variable.length >= 3) {
+  if (b.hasBudget && b.remaining > 0 && elapsed >= 5 && variable.length >= 3) {   // si el mes ya se estiró, no se insiste
     const fixedTot = sum(cur.filter(e => e.source === 'fijo')) + b.pending;
     const proj = fixedTot + sum(variable) / frac;
     if (proj > b.budget * 1.03) {
       const perDay = (proj - b.budget) / b.daysLeft;
-      out.push({ id: 'pace', tone: 'warn', emoji: '🧭', title: `A este ritmo te pasarías ≈ ${moneyR(proj - b.budget)}`, text: `Si gastas unos ${moneyR(Math.max(perDay, 1))} menos al día lo que queda de mes, cuadras. Sin dramas: un ajuste pequeño basta.` });
+      out.push({ id: 'pace', tone: 'tip', emoji: '🧭', title: 'Este mes va algo justo', text: `Si te apetece ajustar, con unos ${moneyR(Math.max(perDay, 1))} menos al día cuadra. Y si no, tampoco pasa nada.` });
     } else if (proj < b.budget * 0.95) {
       out.push({ id: 'pace', tone: 'good', emoji: '🌤️', title: 'Vas bien este mes', text: `A este ritmo acabarías con ≈ ${moneyR(b.budget - proj)} de margen. ¿Lo mandas a una meta cuando acabe el mes?` });
     }
@@ -622,7 +626,7 @@ function computeInsights() {
   // Solo meses completos (el primer mes que usas la app suele estar a medias)
   const firstDate = state.expenses.reduce((m, e) => (e.date < m ? e.date : m), t);
   const prev = [1, 2, 3].map(o => periodRange(-o)).filter(pp => pp.start >= firstDate)
-    .map(pp => inRange(pp).filter(e => e.source !== 'fijo')).filter(a => a.length >= 5);
+    .map(pp => daily(inRange(pp)).filter(e => e.source !== 'fijo')).filter(a => a.length >= 5);
   if (prev.length) {
     for (const c of CATS) {
       const avg = prev.reduce((a, arr) => a + sum(arr.filter(e => e.cat === c.id)), 0) / prev.length;
@@ -681,7 +685,7 @@ const BADGE_RULES = {
   resist100: () => state.resistedTotal >= 100,
   underbudget: () => {
     const pp = periodRange(-1), b = periodBudget(pp); if (!b) return false;
-    const ex = inRange(pp);
+    const ex = daily(inRange(pp));
     return ex.filter(e => e.source !== 'fijo').length >= 10 && sum(ex) <= b;
   },
   backup: () => !!state.settings.lastBackup,
@@ -774,7 +778,7 @@ function listRows(arr) {
     const c = catOf(e.cat);
     return `<li><button class="row" data-action="editExpense" data-id="${e.id}">
       <span class="ico" style="background:${c.color}22">${c.emoji}</span>
-      <span class="row-main"><span class="row-title">${esc(e.note || c.name)}</span><span class="row-sub">${esc(c.name)}${(sb => (sb ? ` · ${sb.emoji} ${esc(sb.name)}` : ''))(subOf(e.cat, e.sub))}${SRC_ICON[e.source] || ''}</span></span>
+      <span class="row-main"><span class="row-title">${esc(e.note || c.name)}</span><span class="row-sub">${esc(c.name)}${(sb => (sb ? ` · ${sb.emoji} ${esc(sb.name)}` : ''))(subOf(e.cat, e.sub))}${e.extra ? ' · 🌧️ imprevisto' : ''}${SRC_ICON[e.source] || ''}</span></span>
       <span class="row-amt">${money(e.amount)}</span></button></li>`;
   }).join('')}</ul>`;
 }
@@ -793,16 +797,24 @@ function viewHoy() {
     html += `<div class="card hint">📲 <b>Instálala en tu iPhone</b> para que no se borren tus datos: toca <b>Compartir</b> (□↑) → <b>Añadir a pantalla de inicio</b>.<button class="x" data-action="dismiss" data-k="install" aria-label="Cerrar aviso">${ICON_X}</button></div>`;
   }
 
+  // Vuelves tras unos días sin apuntar: sin reproches, se empieza por hoy
+  const logged = loggedDays(), lastLog = [...logged].filter(d => d < t).sort().pop();
+  if (lastLog && diffDays(lastLog, t) >= 3 && !logged.has(t) && !state.dismissed['back' + t]) {
+    html += `<div class="card hint">👋 <b>¡Hola de nuevo!</b> No hace falta recuperar todo lo de estos días: empieza por hoy. Si algo gordo fue un imprevisto, márcalo con 🌧️ y va aparte.<button class="x" data-action="dismiss" data-k="back${t}" aria-label="Cerrar aviso">${ICON_X}</button></div>`;
+  }
+
   if (b.hasBudget) {
     const pct = Math.min(100, b.budget ? b.spent / b.budget * 100 : 0);
-    const monthOver = b.remaining < 0 && b.budget - (b.spent - b.spentToday) - b.pending <= 0;
+    const stretched = b.remaining <= 0;   // el mes se ha estirado: no se enseña cuánto, solo se sigue
     let label, big, sub, cls = '';
-    if (monthOver) {
-      label = 'Presupuesto del mes superado'; big = moneyR(-b.remaining); cls = 'is-warn';
-      sub = 'por encima. Respira: lo importante es saberlo. Intenta que lo que queda de mes sean días de gasto mínimo 💪';
+    if (stretched) {
+      const nx = fromISO(addDays(b.p.end, 1));
+      label = 'Hoy llevas'; big = moneyR(b.spentToday);
+      sub = `Este mes se ha estirado, y está bien: pasa. Apunta igual, que sirve para ver en qué se va.<br>El ${nx.getDate()} de ${MONTHS[nx.getMonth()]} empiezas de cero 🌱`;
     } else if (b.todayLeft < 0) {
-      label = 'Hoy te has pasado'; big = moneyR(-b.todayLeft); cls = 'is-warn';
-      sub = `No pasa nada: se reparte entre los próximos días. Quedan ${moneyR(Math.max(b.remaining, 0))} para ${b.daysLeft} ${b.daysLeft === 1 ? 'día' : 'días'}.`;
+      const left = b.daysLeft - 1;
+      label = 'Mañana puedes gastar'; big = moneyR(b.remaining / left);
+      sub = `Lo de hoy ya está. Quedan ${moneyR(b.remaining)} para ${left} ${left === 1 ? 'día' : 'días'}.`;
     } else {
       label = 'Hoy puedes gastar'; big = moneyR(b.todayLeft); cls = 'is-good';
       sub = `Quedan <b>${moneyR(b.remaining)}</b> para ${b.daysLeft} ${b.daysLeft === 1 ? 'día' : 'días'}${b.pending ? ` · ${moneyR(b.pending)} guardados para fijos` : ''}`
@@ -812,8 +824,9 @@ function viewHoy() {
       <div class="label">${label}</div>
       <div class="big-number">${big}</div>
       <div class="sub">${sub}</div>
-      <div class="bar"><i style="width:${pct}%;${pct > 90 ? 'background:var(--warn)' : ''}"></i></div>
-      <div class="bar-legend"><span>Gastado ${moneyR(b.spent)}</span><span>de ${moneyR(b.budget)}</span></div>
+      ${stretched ? '' : `<div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="bar-legend"><span>Gastado ${moneyR(b.spent)}</span><span>de ${moneyR(b.budget)}</span></div>`}
+      ${b.extra ? `<div class="extra-note">🌧️ Imprevistos este mes: <b>${moneyR(b.extra)}</b> · van aparte</div>` : ''}
     </section>`;
   } else {
     html += `<section class="card hero"><div class="label">Este mes llevas</div><div class="big-number">${moneyR(b.spent)}</div>
@@ -822,7 +835,7 @@ function viewHoy() {
   }
 
   // Racha
-  const st = streak(), days = loggedDays();
+  const st = streak(), days = logged;
   const mon = addDays(t, -((fromISO(t).getDay() + 6) % 7));
   const dots = [...Array(7)].map((_, i) => {
     const d = addDays(mon, i);
@@ -877,21 +890,22 @@ function donut(parts, total) {
 
 function viewMes() {
   const off = ui.monthOffset, p = periodRange(off), t = todayISO();
-  const ex = inRange(p), total = sum(ex);
-  const prevP = periodRange(off - 1), prevEx = inRange(prevP);
+  const ex = inRange(p), total = sum(ex), extraTot = sum(ex.filter(e => e.extra)), dayTot = total - extraTot;
+  const prevP = periodRange(off - 1), prevEx = daily(inRange(prevP));
   let html = `<div class="month-nav"><button data-action="month" data-d="-1" aria-label="Mes anterior">‹</button><b>${p.label}</b><button data-action="month" data-d="1" aria-label="Mes siguiente" ${off >= 0 ? 'disabled' : ''}>›</button></div>`;
 
   let cmp = '';
   if (prevEx.length) {
     const base = off === 0 ? sum(prevEx.filter(e => e.date <= addDays(prevP.start, diffDays(p.start, t)))) : sum(prevEx);
     if (base > 0) {
-      const d = (total - base) / base * 100;
+      const d = (dayTot - base) / base * 100;
       cmp = `<span class="cmp ${d > 0 ? 'up' : 'down'}">${d > 0 ? '↑' : '↓'} ${Math.abs(Math.round(d))} % ${off === 0 ? 'vs. el mes pasado a estas alturas' : 'vs. el mes anterior'}</span>`;
     }
   }
   const budget = periodBudget(p);
   html += `<section class="card hero"><div class="label">Gastado</div><div class="big-number">${money(total)}</div>${cmp}
-    ${budget ? `<div class="bar" style="margin-top:14px"><i style="width:${Math.min(100, total / budget * 100)}%;${total > budget ? 'background:var(--warn)' : ''}"></i></div><div class="bar-legend"><span>${Math.round(total / budget * 100)} % del presupuesto</span><span>${moneyR(budget)}</span></div>` : ''}
+    ${extraTot ? `<div class="extra-note">🌧️ ${moneyR(extraTot)} fueron imprevistos · van aparte</div>` : ''}
+    ${budget ? `<div class="bar" style="margin-top:14px"><i style="width:${Math.min(100, dayTot / budget * 100)}%"></i></div><div class="bar-legend"><span>${dayTot <= budget ? `${Math.round(dayTot / budget * 100)} % del presupuesto` : 'Mes apretado, sin drama'}</span><span>${extraTot ? 'día a día · ' : ''}${moneyR(budget)}</span></div>` : ''}
   </section>`;
 
   if (!ex.length) return html + `<section class="card empty"><div class="empty-emoji">📭</div><p>No hay gastos en este periodo.</p></section>`;
@@ -934,7 +948,7 @@ function catDetail(items) {
     const d = fromISO(e.date), sb = subOf(e.cat, e.sub), ico = sb ? sb.emoji : many ? catOf(e.cat).emoji : '';
     return `<li><button data-action="editExpense" data-id="${e.id}">
       <span class="cd-date">${d.getDate()} ${MONTHS_S[d.getMonth()]}</span>
-      <span class="cd-note">${ico ? ico + ' ' : ''}${esc(e.note || catOf(e.cat).name)}${e.source === 'fijo' ? ' <span class="muted">🔁</span>' : ''}</span>
+      <span class="cd-note">${ico ? ico + ' ' : ''}${esc(e.note || catOf(e.cat).name)}${e.source === 'fijo' ? ' <span class="muted">🔁</span>' : ''}${e.extra ? ' <span class="muted">🌧️</span>' : ''}</span>
       <b class="num">${money(e.amount)}</b></button></li>`;
   }).join('')}</ul>`;
 }
@@ -956,7 +970,7 @@ function groupLine(gid, items) {
 /* ---------- Calendario: qué días gastas más ---------- */
 function calendarHTML(p, ex, t) {
   const perDay = {};
-  for (const e of ex) if (e.source !== 'fijo') perDay[e.date] = (perDay[e.date] || 0) + e.amount;
+  for (const e of ex) if (e.source !== 'fijo' && !e.extra) perDay[e.date] = (perDay[e.date] || 0) + e.amount;
   const max = Math.max(0, ...Object.values(perDay));
   const level = v => (v > 0 && max > 0 ? Math.max(1, Math.ceil(Math.sqrt(v / max) * 4)) : 0);
   const short = v => (v >= 1000 ? (v / 1000).toFixed(1).replace('.', ',') + 'k' : Math.round(v)) + '€';
@@ -968,7 +982,7 @@ function calendarHTML(p, ex, t) {
     cells += `<button class="cal-d l${level(v)}${d === t ? ' today' : ''}${d > t ? ' future' : ''}${ui.day === d ? ' sel' : ''}" data-action="pickDay" data-d="${d}" aria-label="${niceDate(d)}: ${money(v)}">
       <span class="n">${label}</span>${v ? `<span class="v">${short(v)}</span>` : ''}</button>`;
   }
-  return `<section class="card"><h3>Calendario <span class="muted small">(sin gastos fijos)</span></h3>
+  return `<section class="card"><h3>Calendario <span class="muted small">(sin fijos ni imprevistos)</span></h3>
     <div class="cal-head">${['L', 'M', 'X', 'J', 'V', 'S', 'D'].map(x => `<span>${x}</span>`).join('')}</div>
     <div class="cal">${cells}</div>
     <div class="cal-legend">Menos ${[1, 2, 3, 4].map(l => `<i class="l${l}"></i>`).join('')} Más</div>
@@ -978,7 +992,7 @@ function calendarHTML(p, ex, t) {
 /** Qué día de la semana sueles gastar más (últimos 90 días, sin fijos). */
 function weekdayInsight(t) {
   const from = addDays(t, -89);
-  const ex = state.expenses.filter(e => e.source !== 'fijo' && e.date >= from && e.date <= t);
+  const ex = state.expenses.filter(e => e.source !== 'fijo' && !e.extra && e.date >= from && e.date <= t);
   if (!ex.length) return '';
   const first = ex.reduce((m, e) => (e.date < m ? e.date : m), t);
   const span = diffDays(first, t) + 1;
@@ -1111,6 +1125,7 @@ function openAdd(pre = {}) {
     amount: pre.amount > 0 ? amountToStr(pre.amount) : '',
     cat: pre.cat || null, note: pre.note || '', date: pre.date || todayISO(),
     editId: pre.editId || null, source: pre.source || 'manual', wishId: pre.wishId || null, sub: pre.sub || '',
+    extra: !!pre.extra,
   };
   openSheet(addHTML(), 'add');
   updateAmt(); updateSuggest();
@@ -1133,6 +1148,7 @@ function addHTML() {
       <button class="chip ${add.date === y ? 'on' : ''}" data-action="setDate" data-d="${y}">Ayer</button>
       <label class="chip ${custom ? 'on' : ''}">📅 ${custom ? niceDate(add.date) : 'Otro día'}<input type="date" id="addDate" value="${add.date}" max="${t}"></label>
     </div>
+    <div class="extra-row"><button class="chip extra-chip ${add.extra ? 'on' : ''}" data-action="toggleExtra" aria-pressed="${add.extra}">🌧️ Imprevisto o gasto gordo</button></div>
     <div class="keypad">
       ${['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', 'del'].map(k => `<button class="key" data-action="key" data-k="${k}" aria-label="${k === 'del' ? 'Borrar' : k}">${k === 'del' ? '⌫' : k}</button>`).join('')}
     </div>
@@ -1169,6 +1185,8 @@ function updateAmt() {
   el.textContent = add.amount || '0';
   $('#amtWrap').classList.toggle('empty', !add.amount);
   $('#hours').textContent = hoursText(addAmountNum());
+  // Si el importe es grande, se sugiere (sin insistir) marcarlo como imprevisto
+  $('.extra-chip')?.classList.toggle('nudge', !add.extra && addAmountNum() >= Math.max(100, periodBudget(periodRange(0)) * 0.08));
 }
 function hoursText(n) {
   const s = state.settings;
@@ -1246,19 +1264,21 @@ function pickCat(cat, sub) {
     const before = { ...e };
     Object.assign(e, { amount, cat, note, date });
     if (sub) e.sub = sub; else delete e.sub;
+    if (add.extra) e.extra = true; else delete e.extra;
     save(); closeSheet(); render();
-    toast('Cambios guardados', { undo: () => { Object.assign(e, before); if (!('sub' in before)) delete e.sub; } });
+    toast('Cambios guardados', { undo: () => { Object.assign(e, before); if (!('sub' in before)) delete e.sub; if (!('extra' in before)) delete e.extra; } });
     return;
   }
   const firstToday = date === todayISO() && !loggedDays().has(date);
   const e = { id: uid(), amount, cat, note, date, ts: Date.now(), source };
   if (sub) e.sub = sub;
+  if (add.extra) e.extra = true;
   state.expenses.push(e);
   const wish = wishId && state.wishlist.find(x => x.id === wishId);
   if (wish) { wish.status = 'bought'; wish.decided = Date.now(); }
   save(); closeSheet(); render();
   const c = catOf(cat), sb = subOf(cat, sub);
-  toast(`${money(amount)} en ${sb ? `${sb.emoji} ${sb.name}` : `${c.emoji} ${c.short}`}${firstToday ? ` · racha ${streak()} 🔥` : ''}`, {
+  toast(`${money(amount)} en ${sb ? `${sb.emoji} ${sb.name}` : `${c.emoji} ${c.short}`}${e.extra ? ' · 🌧️ aparte' : ''}${firstToday ? ` · racha ${streak()} 🔥` : ''}`, {
     undo: () => { state.expenses = state.expenses.filter(x => x.id !== e.id); if (wish) wish.status = 'waiting'; },
   });
   checkBadges();
@@ -1825,8 +1845,8 @@ async function importBackupFile(file) {
   } catch (e) { toast('Ese archivo no es una copia de Hucha'); }
 }
 function exportCSV() {
-  const rows = [['Fecha', 'Categoría', 'Concepto', 'Importe', 'Origen']].concat(
-    [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).map(e => [e.date, catOf(e.cat).name, e.note || '', e.amount.toFixed(2).replace('.', ','), { manual: 'A mano', ocr: 'Captura', paste: 'Texto pegado', csv: 'Banco', fijo: 'Gasto fijo', wish: 'Lista de espera' }[e.source] || e.source]));
+  const rows = [['Fecha', 'Categoría', 'Concepto', 'Importe', 'Origen', 'Imprevisto']].concat(
+    [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).map(e => [e.date, catOf(e.cat).name, e.note || '', e.amount.toFixed(2).replace('.', ','), { manual: 'A mano', ocr: 'Captura', paste: 'Texto pegado', csv: 'Banco', fijo: 'Gasto fijo', wish: 'Lista de espera' }[e.source] || e.source, e.extra ? 'Sí' : '']));
   const csv = '﻿' + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n');
   shareOrDownload(new Blob([csv], { type: 'text/csv' }), `hucha-gastos-${todayISO()}.csv`, 'text/csv');
 }
@@ -2577,10 +2597,11 @@ const actions = {
   pickSub: el => pickCat('ocio', el.dataset.sub),
   subBack: () => { setSheet(addHTML()); updateAmt(); updateSuggest(); },
   newSub: () => { const id = newSub(); if (id) pickCat('ocio', id); },
+  toggleExtra: el => { add.extra = !add.extra; el.classList.toggle('on', add.extra); el.classList.remove('nudge'); el.setAttribute('aria-pressed', add.extra); },
   setDate: el => { add.date = el.dataset.d; add.note = $('#note').value; setSheet(addHTML()); updateAmt(); updateSuggest(); },
   editExpense: el => {
     const e = state.expenses.find(x => x.id === el.dataset.id);
-    if (e) openAdd({ amount: e.amount, cat: catOf(e.cat).id, note: e.note, date: e.date, editId: e.id, source: e.source, sub: e.sub });
+    if (e) openAdd({ amount: e.amount, cat: catOf(e.cat).id, note: e.note, date: e.date, editId: e.id, source: e.source, sub: e.sub, extra: e.extra });
   },
   deleteExpense: () => deleteExpense(),
   capture: () => $('#fileImg').click(),
