@@ -81,9 +81,10 @@ function groupOf(e) {
 }
 
 /* Fijos y variables. Fijo = lo que pagas cada mes (alquiler, plaza, CrossFit, suscripciones).
+   Un seguro no cuenta solo como fijo: muchos se pagan una vez al año (si es mensual, se marca a mano).
    Se decide al mostrar y calcular, sin cambiar los datos: primero lo que marcaste en ese gasto,
    luego lo aprendido de ese comercio y si no, por la categoría. Un imprevisto nunca es fijo. */
-const FIXED_RE = /\b(alquiler|hipoteca|comunidad|plaza|garaje|cochera|trastero|seguro|crossfit|cross fit|gimnasio|gym|basic ?fit|mcfit|altafit|cuota|mensualidad)\b/;
+const FIXED_RE = /\b(alquiler|hipoteca|comunidad|plaza|garaje|cochera|trastero|crossfit|cross fit|gimnasio|gym|basic ?fit|mcfit|altafit|cuota|mensualidad)\b/;
 const NOT_FIXED_RE = /\b(leroy|bauhaus|bricomart|ikea|ferreteria|bricolaje)\b/;
 function fixedByDefault(e) {
   const c = catOf(e.cat).id, n = norm(e.note || '');
@@ -369,6 +370,13 @@ function recurringDateIn(r, p) {
   }
   return null;
 }
+/** ¿Ese fijo cuenta en esa fecha? Desde el mes en que lo añadiste (aunque su día ya hubiera pasado:
+    el alquiler del día 1 añadido el 4 también es de este mes), pero nunca antes de empezar a usar la app. */
+function recurringCounts(r, iso) {
+  if (r.created && iso < periodRange(0, r.created).start) return false;
+  const st = state.settings.startedOn;
+  return !(st && iso < st);
+}
 /** Apunta solos los gastos fijos cuando llega su día. */
 function applyRecurring() {
   const t = todayISO();
@@ -377,7 +385,7 @@ function applyRecurring() {
     const p = periodRange(off);
     for (const r of state.recurring) {
       const iso = recurringDateIn(r, p);
-      if (!iso || iso > t || (r.created && iso < r.created)) continue;
+      if (!iso || iso > t || !recurringCounts(r, iso)) continue;
       if (state.expenses.some(e => e.recurringId === r.id && e.date === iso)) continue;
       state.expenses.push({ id: uid(), amount: r.amount, cat: r.cat, note: r.name, date: iso, ts: Date.now(), source: 'fijo', recurringId: r.id });
       added++;
@@ -1059,7 +1067,7 @@ function fixedVarHTML(ex, pend) {
   return `<section class="card"><h3>Fijos y variables</h3>
     ${all ? `<div class="split"><i style="width:${fTot / all * 100}%;background:${C_FIX}"></i><i style="width:${vTot / all * 100}%;background:${C_VAR}"></i></div>` : ''}
     <ul class="legend">${row('fijos', '🔁', C_FIX, 'Fijos', fTot, fixedInner)}${row('variables', '🛒', C_VAR, 'Variables', vTot, varInner)}</ul>
-    <p class="muted small" style="margin:8px 0 0">Fijos: lo que pagas cada mes (alquiler, plaza, CrossFit, suscripciones). Para cambiar uno, tócalo y marca o quita <b>🔁 Fijo cada mes</b>.</p>
+    <p class="muted small" style="margin:8px 0 0">Fijos: lo que pagas cada mes (alquiler, plaza, CrossFit, suscripciones). Un seguro anual no cuenta como fijo. Para cambiar uno, tócalo y marca o quita <b>🔁 Fijo cada mes</b>; también puedes marcarlo al apuntar.</p>
     ${noFixed ? `<div class="fv-add"><p class="small">¿Pagas alquiler o plaza por transferencia? Añádelos una vez y se sumarán solos cada mes.</p><button class="btn sm primary" data-action="openSettings">＋ Añadir fijos</button></div>` : ''}
   </section>`;
 }
@@ -1273,7 +1281,7 @@ function addHTML() {
       <button class="chip ${add.date === y ? 'on' : ''}" data-action="setDate" data-d="${y}">Ayer</button>
       <label class="chip ${custom ? 'on' : ''}">📅 ${custom ? niceDate(add.date) : 'Otro día'}<input type="date" id="addDate" value="${add.date}" max="${t}"></label>
     </div>
-    <div class="extra-row"><button class="chip extra-chip ${add.extra ? 'on' : ''}" data-action="toggleExtra" aria-pressed="${add.extra}">🌧️ Imprevisto o gasto gordo</button>${add.editId && add.source !== 'fijo' ? `<button class="chip extra-chip fixed-chip ${add.fixed ? 'on' : ''}" data-action="toggleFixed" aria-pressed="${add.fixed}">🔁 Fijo cada mes</button>` : ''}</div>
+    <div class="extra-row"><button class="chip extra-chip ${add.extra ? 'on' : ''}" data-action="toggleExtra" aria-pressed="${add.extra}">🌧️ Imprevisto o gasto gordo</button>${add.source !== 'fijo' ? `<button class="chip extra-chip fixed-chip ${add.fixed ? 'on' : ''}" data-action="toggleFixed" aria-pressed="${add.fixed}">🔁 Fijo cada mes</button>` : ''}</div>
     <div class="keypad">
       ${['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', 'del'].map(k => `<button class="key" data-action="key" data-k="${k}" aria-label="${k === 'del' ? 'Borrar' : k}">${k === 'del' ? '⌫' : k}</button>`).join('')}
     </div>
@@ -1331,8 +1339,10 @@ function hoursText(n) {
 }
 function updateSuggest() {
   if (!add) return;
-  const sug = add.editId ? null : autoCat($('#note')?.value || '');
+  const note = $('#note')?.value || '', sug = add.editId ? null : autoCat(note);
   $$('.catgrid .cat').forEach(b => b.classList.toggle('suggested', b.dataset.cat === sug && add.cat !== sug));
+  // Al apuntar, el chip enseña lo que saldría solo según el concepto (mientras no lo toques)
+  if (!add.editId && !add.fixedTouched && add.source !== 'fijo') setFixedChip(!add.extra && !!sug && isFixed({ cat: sug, note, sub: guessSub(note) || '' }));
 }
 function keyPress(k) {
   if (!add) return;
@@ -1416,13 +1426,22 @@ function pickCat(cat, sub) {
   const e = { id: uid(), amount, cat, note, date, ts: Date.now(), source };
   if (sub) e.sub = sub;
   if (add.extra) e.extra = true;
+  // Fijo o variable marcado a mano al apuntarlo: se guarda y se aprende para ese comercio
+  const fk = merchantKey(note), fmBefore = fk ? state.fixedMap?.[fk] : undefined;
+  if (add.fixedTouched && !add.extra) {
+    e.fixed = add.fixed;
+    if (fk) { state.fixedMap = state.fixedMap || {}; state.fixedMap[fk] = add.fixed; }
+  }
   state.expenses.push(e);
   const wish = wishId && state.wishlist.find(x => x.id === wishId);
   if (wish) { wish.status = 'bought'; wish.decided = Date.now(); }
   save(); closeSheet(); render();
   const c = catOf(cat), sb = subOf(cat, sub);
-  toast(`${money(amount)} en ${sb ? `${sb.emoji} ${sb.name}` : `${c.emoji} ${c.short}`}${e.extra ? ' · 🌧️ aparte' : ''}${firstToday ? ` · racha ${streak()} 🔥` : ''}`, {
-    undo: () => { state.expenses = state.expenses.filter(x => x.id !== e.id); if (wish) wish.status = 'waiting'; },
+  toast(`${money(amount)} en ${sb ? `${sb.emoji} ${sb.name}` : `${c.emoji} ${c.short}`}${e.extra ? ' · 🌧️ aparte' : isFixed(e) ? ' · 🔁 fijo' : ''}${firstToday ? ` · racha ${streak()} 🔥` : ''}`, {
+    undo: () => {
+      state.expenses = state.expenses.filter(x => x.id !== e.id); if (wish) wish.status = 'waiting';
+      if (fk && 'fixed' in e) { if (fmBefore === undefined) delete state.fixedMap[fk]; else state.fixedMap[fk] = fmBefore; }
+    },
   });
   checkBadges();
 }
