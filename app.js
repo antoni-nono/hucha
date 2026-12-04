@@ -80,6 +80,28 @@ function groupOf(e) {
   return catOf(c);
 }
 
+/* Fijos y variables. Fijo = lo que pagas cada mes (alquiler, plaza, CrossFit, suscripciones).
+   Se decide al mostrar y calcular, sin cambiar los datos: primero lo que marcaste en ese gasto,
+   luego lo aprendido de ese comercio y si no, por la categoría. Un imprevisto nunca es fijo. */
+const FIXED_RE = /\b(alquiler|hipoteca|comunidad|plaza|garaje|cochera|trastero|seguro|crossfit|cross fit|gimnasio|gym|basic ?fit|mcfit|altafit|cuota|mensualidad)\b/;
+const NOT_FIXED_RE = /\b(leroy|bauhaus|bricomart|ikea|ferreteria|bricolaje)\b/;
+function fixedByDefault(e) {
+  const c = catOf(e.cat).id, n = norm(e.note || '');
+  if (c === 'subs') return true;
+  if (c === 'ocio' && e.sub === 'gym') return true;
+  if (c === 'casa') return !NOT_FIXED_RE.test(n);
+  return !['super', 'comer', 'delivery', 'cafe', 'viajes'].includes(c) && FIXED_RE.test(n);
+}
+/** ¿Es fijo? ignoreOwn: sin mirar lo marcado en ese gasto (para saber qué saldría solo). */
+function isFixed(e, ignoreOwn = false) {
+  if (e.extra) return false;
+  if (e.source === 'fijo') return true;
+  if (!ignoreOwn && typeof e.fixed === 'boolean') return e.fixed;
+  const k = merchantKey(e.note || '');
+  if (k && state.fixedMap && typeof state.fixedMap[k] === 'boolean') return state.fixedMap[k];
+  return fixedByDefault(e);
+}
+
 const BADGES = [
   { id: 'first', emoji: '🌱', name: 'Primer paso', desc: 'Apunta tu primer gasto' },
   { id: 'streak3', emoji: '🔥', name: '3 días', desc: 'Racha de 3 días' },
@@ -269,7 +291,8 @@ function loadScript(src) {
 const DEFAULT = () => ({
   v: 1,
   settings: { income: 0, saveGoal: 0, startDay: 1, hoursMonth: 160, onboarded: false, lastBackup: null },
-  expenses: [],   // {id, amount, cat, note, date, ts, source, recurringId?, sub?, extra?}  extra = imprevisto (va aparte)
+  expenses: [],   // {id, amount, cat, note, date, ts, source, recurringId?, sub?, extra?, fixed?}  extra = imprevisto (va aparte); fixed = marcado a mano como fijo o variable
+  fixedMap: {},   // comercio → true (fijo cada mes) / false (variable), aprendido al marcarlo
   recurring: [],  // {id, name, amount, cat, day, created}
   goals: [],      // {id, name, emoji, target, saved, created}
   wishlist: [],   // {id, name, price, created, waitH, status: waiting|bought|resisted, decided}
@@ -313,7 +336,7 @@ function save() {
   syncSoon();
 }
 
-const ui = { tab: 'hoy', sub: 'metas', monthOffset: 0, cat: null, day: null };   // sub: parte de la pestaña Ahorro (metas | pistas)
+const ui = { tab: 'hoy', sub: 'metas', monthOffset: 0, cat: null, day: null, fv: null };   // fv: fijos | variables desplegado en Mes   // sub: parte de la pestaña Ahorro (metas | pistas)
 
 /* =====================================================================
    Lógica: periodos, presupuesto, racha, gastos fijos
@@ -362,6 +385,11 @@ function applyRecurring() {
   }
   if (added) save();
 }
+/** Fijos de este periodo que aún no han llegado: [{ r, iso }]. */
+function pendingRecurringList(p) {
+  const t = todayISO();
+  return state.recurring.map(r => ({ r, iso: recurringDateIn(r, p) })).filter(x => x.iso && x.iso > t).sort((a, b) => a.iso.localeCompare(b.iso));
+}
 function pendingRecurring(p) {
   const t = todayISO();
   return state.recurring.reduce((a, r) => {
@@ -382,7 +410,8 @@ function periodBudget(p) {
 
 function budgetInfo() {
   const s = state.settings, p = periodRange(0), t = todayISO();
-  const all = inRange(p), ex = daily(all), spent = sum(ex), spentToday = sum(ex.filter(e => e.date === t));
+  const all = inRange(p), ex = daily(all), spent = sum(ex);
+  const spentToday = sum(ex.filter(e => e.date === t && !isFixed(e)));   // un fijo que llega hoy no se come el "Hoy puedes gastar"
   const extra = sum(all.filter(e => e.extra));
   const budget = periodBudget(p);
   const firstMonth = !!(s.startedOn && s.startedOn > p.start && s.startedOn <= p.end);
@@ -414,7 +443,7 @@ function streak() {
   return count;
 }
 function noSpendDays() {
-  const spentDays = new Set(state.expenses.filter(e => e.source !== 'fijo').map(e => e.date));
+  const spentDays = new Set(state.expenses.filter(e => !isFixed(e)).map(e => e.date));
   return state.noSpend.filter(d => !spentDays.has(d));
 }
 
@@ -423,7 +452,7 @@ function noSpendDays() {
    Semanas de lunes a domingo. Sin gastos fijos: así se ven los hábitos.
    ===================================================================== */
 const weekStart = (iso = todayISO()) => addDays(iso, -((fromISO(iso).getDay() + 6) % 7));
-const habitExp = (from, to) => state.expenses.filter(e => e.source !== 'fijo' && !e.extra && e.date >= from && e.date <= to);
+const habitExp = (from, to) => state.expenses.filter(e => !isFixed(e) && !e.extra && e.date >= from && e.date <= to);
 const round5 = n => Math.max(5, Math.round(n / 5) * 5);
 
 function weekStats(mon) {
@@ -559,7 +588,7 @@ function detectSubscriptions() {
   const since = periodRange(-3).start;
   const groups = {};
   for (const e of state.expenses) {
-    if (e.date < since || e.source === 'fijo' || catOf(e.cat).type !== 'want') continue;
+    if (e.date < since || isFixed(e) || catOf(e.cat).type !== 'want') continue;
     const k = merchantKey(e.note);
     if (k) (groups[k] = groups[k] || []).push(e);
   }
@@ -576,14 +605,14 @@ function computeInsights() {
   const out = [];
   if (state.expenses.length < 5) return out;
   const t = todayISO(), p = periodRange(0), cur = daily(inRange(p));
-  const variable = cur.filter(e => e.source !== 'fijo');
+  const variable = cur.filter(e => !isFixed(e));
   const elapsed = diffDays(p.start, t) + 1, frac = elapsed / p.days;
   const monthly = tot => (elapsed >= 7 ? tot / frac : tot);
   const b = budgetInfo();
 
   // Ritmo del mes
   if (b.hasBudget && b.remaining > 0 && elapsed >= 5 && variable.length >= 3) {   // si el mes ya se estiró, no se insiste
-    const fixedTot = sum(cur.filter(e => e.source === 'fijo')) + b.pending;
+    const fixedTot = sum(cur.filter(e => isFixed(e))) + b.pending;
     const proj = fixedTot + sum(variable) / frac;
     if (proj > b.budget * 1.03) {
       const perDay = (proj - b.budget) / b.daysLeft;
@@ -626,7 +655,7 @@ function computeInsights() {
   // Solo meses completos (el primer mes que usas la app suele estar a medias)
   const firstDate = state.expenses.reduce((m, e) => (e.date < m ? e.date : m), t);
   const prev = [1, 2, 3].map(o => periodRange(-o)).filter(pp => pp.start >= firstDate)
-    .map(pp => daily(inRange(pp)).filter(e => e.source !== 'fijo')).filter(a => a.length >= 5);
+    .map(pp => daily(inRange(pp)).filter(e => !isFixed(e))).filter(a => a.length >= 5);
   if (prev.length) {
     for (const c of CATS) {
       const avg = prev.reduce((a, arr) => a + sum(arr.filter(e => e.cat === c.id)), 0) / prev.length;
@@ -686,7 +715,7 @@ const BADGE_RULES = {
   underbudget: () => {
     const pp = periodRange(-1), b = periodBudget(pp); if (!b) return false;
     const ex = daily(inRange(pp));
-    return ex.filter(e => e.source !== 'fijo').length >= 10 && sum(ex) <= b;
+    return ex.filter(e => !isFixed(e)).length >= 10 && sum(ex) <= b;
   },
   backup: () => !!state.settings.lastBackup,
 };
@@ -778,7 +807,7 @@ function listRows(arr) {
     const c = catOf(e.cat);
     return `<li><button class="row" data-action="editExpense" data-id="${e.id}">
       <span class="ico" style="background:${c.color}22">${c.emoji}</span>
-      <span class="row-main"><span class="row-title">${esc(e.note || c.name)}</span><span class="row-sub">${esc(c.name)}${(sb => (sb ? ` · ${sb.emoji} ${esc(sb.name)}` : ''))(subOf(e.cat, e.sub))}${e.extra ? ' · 🌧️ imprevisto' : ''}${SRC_ICON[e.source] || ''}</span></span>
+      <span class="row-main"><span class="row-title">${esc(e.note || c.name)}</span><span class="row-sub">${esc(c.name)}${(sb => (sb ? ` · ${sb.emoji} ${esc(sb.name)}` : ''))(subOf(e.cat, e.sub))}${e.extra ? ' · 🌧️ imprevisto' : ''}${SRC_ICON[e.source] || ''}${e.source !== 'fijo' && isFixed(e) ? ' · 🔁 fijo' : ''}</span></span>
       <span class="row-amt">${money(e.amount)}</span></button></li>`;
   }).join('')}</ul>`;
 }
@@ -801,16 +830,23 @@ const CHEER_DAY = [
   'Hay días así. Tu cifra de mañana ya está recalculada.',
   'Un día no cambia el mes. Sigues en marcha.',
 ];
+/** Lo ahorrado en un mes: lo que cobras menos todo lo gastado (con fijos e imprevistos).
+    Si es menos del 15 % de lo que quieres ahorrar (o casi nada), devuelve null y no se dice. */
+function savedInMonth(p, all, current) {
+  const s = state.settings;
+  if (!(s.income > 0) || (s.startedOn && s.startedOn > p.start && s.startedOn <= p.end)) return null;   // primer mes a medias: no cuadra
+  const saved = s.income - sum(all) - (current ? pendingRecurring(p) : 0);
+  const min = s.saveGoal > 0 ? s.saveGoal * 0.15 : s.income * 0.05;
+  return saved >= Math.max(5, min) ? saved : null;
+}
 function cheerHTML({ mode, p, all, current }) {
-  const s = state.settings, t = todayISO(), lines = [];
-  const first = !!(s.startedOn && s.startedOn > p.start && s.startedOn <= p.end);
-  // Lo que aún conservas de lo que cobras (solo si es positivo)
-  if (mode !== 'day' && s.income > 0 && !first) {
-    const left = s.income - sum(all) - (current ? pendingRecurring(p) : 0);
-    if (left >= 5) lines.push(current
-      ? `Aun así, este mes todavía conservas <b>${moneyR(left)}</b> de lo que cobras. Repetido cada mes, serían <b>${moneyR(left * 12)}</b> en un año 🐷`
-      : `Aun así, ese mes te quedaron <b>${moneyR(left)}</b> sin gastar. Repetido cada mes, serían <b>${moneyR(left * 12)}</b> en un año 🐷`);
-  }
+  const t = todayISO(), lines = [];
+  // Siempre que sea una cifra que merezca la pena: cuánto has ahorrado (en euros, nunca en %)
+  const saved = savedInMonth(p, all, current);
+  const top = saved === null ? '' : current
+    ? `Aun así, de momento este mes has ahorrado <b>${moneyR(saved)}</b> 🐷`
+    : `Aun así, ese mes ahorraste <b>${moneyR(saved)}</b> 🐷`;
+  if (saved !== null && !current) lines.push(`Si cada mes ahorras eso, serían <b>${moneyR(saved * 12)}</b> en un año.`);
   if (current) {
     // Menos que el mes pasado a estas alturas (en el día a día)
     const prevP = periodRange(-1), prev = daily(inRange(prevP));
@@ -824,7 +860,9 @@ function cheerHTML({ mode, p, all, current }) {
     : 'Ese mes hubo imprevistos. Pasa: la vida a veces cuesta dinero.');
   lines.push(...(mode === 'day' ? CHEER_DAY : CHEER_MONTH));
   const n = Math.floor(fromISO(t).getTime() / 864e5);
-  return `<div class="cheer">💛 ${lines[n % lines.length]}</div>`;
+  return top
+    ? `<div class="cheer"><div>💛 ${top}</div><div class="cheer-2">${lines[n % lines.length]}</div></div>`
+    : `<div class="cheer">💛 ${lines[n % lines.length]}</div>`;
 }
 
 /* =====================================================================
@@ -833,7 +871,7 @@ function cheerHTML({ mode, p, all, current }) {
 function viewHoy() {
   const b = budgetInfo(), t = todayISO();
   const todays = state.expenses.filter(e => e.date === t).sort(byRecent);
-  const manualToday = todays.filter(e => e.source !== 'fijo');
+  const manualToday = todays.filter(e => !isFixed(e));
   let html = '';
 
   if (isIOS() && !isStandalone() && !state.dismissed.install) {
@@ -847,7 +885,7 @@ function viewHoy() {
   }
 
   if (b.hasBudget) {
-    const pct = Math.min(100, b.budget ? b.spent / b.budget * 100 : 0);
+    const pct = Math.min(100, b.budget ? (b.spent + b.pending) / b.budget * 100 : 0);
     const stretched = b.remaining <= 0;   // el mes se ha estirado: no se enseña cuánto, solo se sigue
     let label, big, sub, cls = '';
     if (stretched) {
@@ -868,7 +906,7 @@ function viewHoy() {
       <div class="big-number">${big}</div>
       <div class="sub">${sub}</div>
       ${stretched ? '' : `<div class="bar"><i style="width:${pct}%"></i></div>
-      <div class="bar-legend"><span>Gastado ${moneyR(b.spent)}</span><span>de ${moneyR(b.budget)}</span></div>`}
+      <div class="bar-legend"><span>Gastado ${moneyR(b.spent + b.pending)}${state.recurring.length ? ' con fijos' : ''}</span><span>de ${moneyR(b.budget)}</span></div>`}
       ${b.extra ? `<div class="extra-note">🌧️ Imprevistos este mes: <b>${moneyR(b.extra)}</b> · van aparte</div>` : ''}
       ${stretched || b.todayLeft < 0 ? cheerHTML({ mode: stretched ? 'month' : 'day', p: b.p, all: inRange(b.p), current: true }) : ''}
     </section>`;
@@ -947,13 +985,19 @@ function viewMes() {
     }
   }
   const budget = periodBudget(p);
-  html += `<section class="card hero"><div class="label">Gastado</div><div class="big-number">${money(total)}</div>${cmp}
+  // Los fijos que aún no han llegado este mes (alquiler del día 5…) también cuentan en el total
+  const pend = off === 0 ? pendingRecurringList(p) : [], pendTot = pend.reduce((a, x) => a + x.r.amount, 0);
+  const grand = total + pendTot, dayAll = dayTot + pendTot;
+  html += `<section class="card hero"><div class="label">Gastado en total${state.recurring.length ? ', con fijos' : ''}</div><div class="big-number">${money(grand)}</div>${cmp}
     ${extraTot ? `<div class="extra-note">🌧️ ${moneyR(extraTot)} fueron imprevistos · van aparte</div>` : ''}
-    ${budget ? `<div class="bar" style="margin-top:14px"><i style="width:${Math.min(100, dayTot / budget * 100)}%"></i></div><div class="bar-legend"><span>${dayTot <= budget ? `${Math.round(dayTot / budget * 100)} % del presupuesto` : 'Mes apretado, sin drama'}</span><span>${extraTot ? 'día a día · ' : ''}${moneyR(budget)}</span></div>` : ''}
-    ${budget && dayTot > budget ? cheerHTML({ mode: 'month', p, all: ex, current: off === 0 }) : ''}
+    ${budget ? `<div class="bar" style="margin-top:14px"><i style="width:${Math.min(100, dayAll / budget * 100)}%"></i></div><div class="bar-legend"><span>${dayAll <= budget ? `${Math.round(dayAll / budget * 100)} % del presupuesto` : 'Mes apretado, sin drama'}</span><span>${extraTot ? 'día a día · ' : ''}${moneyR(budget)}</span></div>` : ''}
+    ${budget && dayAll > budget ? cheerHTML({ mode: 'month', p, all: ex, current: off === 0 }) : ''}
   </section>`;
 
-  if (!ex.length) return html + `<section class="card empty"><div class="empty-emoji">📭</div><p>No hay gastos en este periodo.</p></section>`;
+  if (!ex.length && !pend.length) return html + `<section class="card empty"><div class="empty-emoji">📭</div><p>No hay gastos en este periodo.</p></section>`;
+
+  html += fixedVarHTML(ex, pend);
+  if (!ex.length) return html;
 
   const gmap = new Map();
   for (const e of ex) { const g = groupOf(e); if (!gmap.has(g.id)) gmap.set(g.id, { c: g, items: [] }); gmap.get(g.id).items.push(e); }
@@ -985,15 +1029,50 @@ function viewMes() {
   return html;
 }
 
+/** Fijos y variables del mes. Fijos: cada gasto (se toca para cambiarlo) y los que aún no han llegado.
+    Variables: por grupo, con los imprevistos aparte. */
+function fixedVarHTML(ex, pend) {
+  const fixed = ex.filter(e => isFixed(e)), vars = ex.filter(e => !isFixed(e));
+  const fTot = sum(fixed) + pend.reduce((a, x) => a + x.r.amount, 0), vTot = sum(vars), all = fTot + vTot;
+  const C_FIX = '#6c74c4', C_VAR = '#d08a4e';
+  const pct = v => (all ? Math.round(v / all * 100) : 0);
+  const row = (k, emoji, color, name, v, inner) => `<li><button data-action="fvOpen" data-k="${k}" class="${ui.fv === k ? 'on' : ''}" aria-expanded="${ui.fv === k}">
+      <span class="sw" style="background:${color}22">${emoji}</span><span>${name}</span><span class="pct">${pct(v)} %</span><b class="num">${money(v)}</b><span class="chev" aria-hidden="true"></span></button>${ui.fv === k ? inner : ''}</li>`;
+
+  const pendRows = pend.map(({ r, iso }) => { const d = fromISO(iso); return `<li><div class="cd-row"><span class="cd-date">${d.getDate()} ${MONTHS_S[d.getMonth()]}</span>
+      <span class="cd-note pend">${catOf(r.cat).emoji} ${esc(r.name)}<small class="muted">Aún no ha llegado</small></span><b class="num">${money(r.amount)}</b></div></li>`; }).join('');
+  const fixedInner = fixed.length || pend.length
+    ? (fixed.length ? catDetail(fixed, true).replace(/<\/ul>$/, pendRows + '</ul>') : `<ul class="cat-detail">${pendRows}</ul>`)
+    : '<p class="muted small fv-empty">Aún no hay fijos este mes.</p>';
+
+  const gm = new Map();
+  for (const e of vars) {
+    const sb = subOf(e.cat, e.sub), c = catOf(e.cat);   // lo más concreto: Surf, Súper, Comer fuera…
+    const g = e.extra ? { id: 'extra', emoji: '🌧️', name: 'Imprevistos' } : sb ? { id: 's' + sb.id, emoji: sb.emoji, name: sb.name } : { id: c.id, emoji: c.emoji, name: c.short };
+    const r = gm.get(g.id) || { g, v: 0 }; r.v += e.amount; gm.set(g.id, r);
+  }
+  const varInner = vars.length
+    ? `<div class="sub-line">${[...gm.values()].sort((a, b) => b.v - a.v).map(x => `<span>${x.g.emoji} ${esc(x.g.name)} <b class="num">${moneyR(x.v)}</b></span>`).join('')}</div>`
+    : '<p class="muted small fv-empty">Aún no hay gastos variables este mes.</p>';
+
+  const noFixed = !state.recurring.length;
+  return `<section class="card"><h3>Fijos y variables</h3>
+    ${all ? `<div class="split"><i style="width:${fTot / all * 100}%;background:${C_FIX}"></i><i style="width:${vTot / all * 100}%;background:${C_VAR}"></i></div>` : ''}
+    <ul class="legend">${row('fijos', '🔁', C_FIX, 'Fijos', fTot, fixedInner)}${row('variables', '🛒', C_VAR, 'Variables', vTot, varInner)}</ul>
+    <p class="muted small" style="margin:8px 0 0">Fijos: lo que pagas cada mes (alquiler, plaza, CrossFit, suscripciones). Para cambiar uno, tócalo y marca o quita <b>🔁 Fijo cada mes</b>.</p>
+    ${noFixed ? `<div class="fv-add"><p class="small">¿Pagas alquiler o plaza por transferencia? Añádelos una vez y se sumarán solos cada mes.</p><button class="btn sm primary" data-action="openSettings">＋ Añadir fijos</button></div>` : ''}
+  </section>`;
+}
+
 /** Desglose de un grupo: "24 nov · 🛒 Mercadona · 22 €". Cada gasto se puede tocar para cambiarlo. */
-function catDetail(items) {
+function catDetail(items, allFixed = false) {
   const arr = [...items].sort(byRecent);
   const many = new Set(arr.map(e => catOf(e.cat).id)).size > 1;
   return `<ul class="cat-detail">${arr.map(e => {
     const d = fromISO(e.date), sb = subOf(e.cat, e.sub), ico = sb ? sb.emoji : many ? catOf(e.cat).emoji : '';
     return `<li><button data-action="editExpense" data-id="${e.id}">
       <span class="cd-date">${d.getDate()} ${MONTHS_S[d.getMonth()]}</span>
-      <span class="cd-note">${ico ? ico + ' ' : ''}${esc(e.note || catOf(e.cat).name)}${e.source === 'fijo' ? ' <span class="muted">🔁</span>' : ''}${e.extra ? ' <span class="muted">🌧️</span>' : ''}</span>
+      <span class="cd-note">${ico ? ico + ' ' : ''}${esc(e.note || catOf(e.cat).name)}${!allFixed && isFixed(e) ? ' <span class="muted">🔁</span>' : ''}${e.extra ? ' <span class="muted">🌧️</span>' : ''}</span>
       <b class="num">${money(e.amount)}</b></button></li>`;
   }).join('')}</ul>`;
 }
@@ -1015,7 +1094,7 @@ function groupLine(gid, items) {
 /* ---------- Calendario: qué días gastas más ---------- */
 function calendarHTML(p, ex, t) {
   const perDay = {};
-  for (const e of ex) if (e.source !== 'fijo' && !e.extra) perDay[e.date] = (perDay[e.date] || 0) + e.amount;
+  for (const e of ex) if (!isFixed(e) && !e.extra) perDay[e.date] = (perDay[e.date] || 0) + e.amount;
   const max = Math.max(0, ...Object.values(perDay));
   const level = v => (v > 0 && max > 0 ? Math.max(1, Math.ceil(Math.sqrt(v / max) * 4)) : 0);
   const short = v => (v >= 1000 ? (v / 1000).toFixed(1).replace('.', ',') + 'k' : Math.round(v)) + '€';
@@ -1037,7 +1116,7 @@ function calendarHTML(p, ex, t) {
 /** Qué día de la semana sueles gastar más (últimos 90 días, sin fijos). */
 function weekdayInsight(t) {
   const from = addDays(t, -89);
-  const ex = state.expenses.filter(e => e.source !== 'fijo' && !e.extra && e.date >= from && e.date <= t);
+  const ex = state.expenses.filter(e => !isFixed(e) && !e.extra && e.date >= from && e.date <= t);
   if (!ex.length) return '';
   const first = ex.reduce((m, e) => (e.date < m ? e.date : m), t);
   const span = diffDays(first, t) + 1;
@@ -1171,6 +1250,7 @@ function openAdd(pre = {}) {
     cat: pre.cat || null, note: pre.note || '', date: pre.date || todayISO(),
     editId: pre.editId || null, source: pre.source || 'manual', wishId: pre.wishId || null, sub: pre.sub || '',
     extra: !!pre.extra,
+    fixed: !!pre.fixed, fixedTouched: false,
   };
   openSheet(addHTML(), 'add');
   updateAmt(); updateSuggest();
@@ -1193,7 +1273,7 @@ function addHTML() {
       <button class="chip ${add.date === y ? 'on' : ''}" data-action="setDate" data-d="${y}">Ayer</button>
       <label class="chip ${custom ? 'on' : ''}">📅 ${custom ? niceDate(add.date) : 'Otro día'}<input type="date" id="addDate" value="${add.date}" max="${t}"></label>
     </div>
-    <div class="extra-row"><button class="chip extra-chip ${add.extra ? 'on' : ''}" data-action="toggleExtra" aria-pressed="${add.extra}">🌧️ Imprevisto o gasto gordo</button></div>
+    <div class="extra-row"><button class="chip extra-chip ${add.extra ? 'on' : ''}" data-action="toggleExtra" aria-pressed="${add.extra}">🌧️ Imprevisto o gasto gordo</button>${add.editId && add.source !== 'fijo' ? `<button class="chip extra-chip fixed-chip ${add.fixed ? 'on' : ''}" data-action="toggleFixed" aria-pressed="${add.fixed}">🔁 Fijo cada mes</button>` : ''}</div>
     <div class="keypad">
       ${['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', 'del'].map(k => `<button class="key" data-action="key" data-k="${k}" aria-label="${k === 'del' ? 'Borrar' : k}">${k === 'del' ? '⌫' : k}</button>`).join('')}
     </div>
@@ -1217,8 +1297,16 @@ function editSubsHTML() {
 }
 function editSelect(cat) {
   add.cat = cat;
+  if (!add.fixedTouched && add.source !== 'fijo') {   // al cambiar de categoría, el "fijo" se recalcula si no lo has tocado
+    const e = state.expenses.find(x => x.id === add.editId) || {};
+    setFixedChip(isFixed({ ...e, cat, sub: cat === 'ocio' ? add.sub : '', note: $('#note')?.value ?? add.note, extra: add.extra }));
+  }
   $$('.catgrid .cat').forEach(b => b.classList.toggle('selected', b.dataset.cat === cat));
   const box = $('#editSubs'); if (box) box.innerHTML = editSubsHTML();
+}
+function setFixedChip(v) {
+  add.fixed = v;
+  const b = $('.fixed-chip'); if (b) { b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); }
 }
 function saveEdit() {
   if (!add.cat) { toast('Elige una categoría 👆'); return; }
@@ -1310,8 +1398,18 @@ function pickCat(cat, sub) {
     Object.assign(e, { amount, cat, note, date });
     if (sub) e.sub = sub; else delete e.sub;
     if (add.extra) e.extra = true; else delete e.extra;
+    // Fijo o variable: si lo has cambiado, se guarda en el gasto y se aprende para ese comercio
+    const fk = merchantKey(note), fmBefore = fk ? state.fixedMap?.[fk] : undefined;
+    const setFixed = add.fixedTouched && !add.extra, fixedNow = add.fixed;
+    if (setFixed) {
+      e.fixed = fixedNow;
+      if (fk) { state.fixedMap = state.fixedMap || {}; state.fixedMap[fk] = fixedNow; }
+    }
     save(); closeSheet(); render();
-    toast('Cambios guardados', { undo: () => { Object.assign(e, before); if (!('sub' in before)) delete e.sub; if (!('extra' in before)) delete e.extra; } });
+    toast(setFixed ? (fixedNow ? '🔁 Guardado como fijo' : 'Guardado como variable') : 'Cambios guardados', { undo: () => {
+      Object.assign(e, before); for (const k of ['sub', 'extra', 'fixed']) if (!(k in before)) delete e[k];
+      if (fk) { if (fmBefore === undefined) delete state.fixedMap[fk]; else state.fixedMap[fk] = fmBefore; }
+    } });
     return;
   }
   const firstToday = date === todayISO() && !loggedDays().has(date);
@@ -1890,8 +1988,8 @@ async function importBackupFile(file) {
   } catch (e) { toast('Ese archivo no es una copia de Hucha'); }
 }
 function exportCSV() {
-  const rows = [['Fecha', 'Categoría', 'Concepto', 'Importe', 'Origen', 'Imprevisto']].concat(
-    [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).map(e => [e.date, catOf(e.cat).name, e.note || '', e.amount.toFixed(2).replace('.', ','), { manual: 'A mano', ocr: 'Captura', paste: 'Texto pegado', csv: 'Banco', fijo: 'Gasto fijo', wish: 'Lista de espera' }[e.source] || e.source, e.extra ? 'Sí' : '']));
+  const rows = [['Fecha', 'Categoría', 'Concepto', 'Importe', 'Origen', 'Imprevisto', 'Fijo']].concat(
+    [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).map(e => [e.date, catOf(e.cat).name, e.note || '', e.amount.toFixed(2).replace('.', ','), { manual: 'A mano', ocr: 'Captura', paste: 'Texto pegado', csv: 'Banco', fijo: 'Gasto fijo', wish: 'Lista de espera' }[e.source] || e.source, e.extra ? 'Sí' : '', isFixed(e) ? 'Sí' : '']));
   const csv = '﻿' + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n');
   shareOrDownload(new Blob([csv], { type: 'text/csv' }), `hucha-gastos-${todayISO()}.csv`, 'text/csv');
 }
@@ -2642,11 +2740,12 @@ const actions = {
   pickSub: el => pickCat('ocio', el.dataset.sub),
   subBack: () => { setSheet(addHTML()); updateAmt(); updateSuggest(); },
   newSub: () => { const id = newSub(); if (id) pickCat('ocio', id); },
-  toggleExtra: el => { add.extra = !add.extra; el.classList.toggle('on', add.extra); el.classList.remove('nudge'); el.setAttribute('aria-pressed', add.extra); },
+  toggleExtra: el => { add.extra = !add.extra; el.classList.toggle('on', add.extra); el.classList.remove('nudge'); el.setAttribute('aria-pressed', add.extra); if (add.extra && add.fixed) { setFixedChip(false); add.fixedTouched = true; } },
+  toggleFixed: () => { setFixedChip(!add.fixed); add.fixedTouched = true; if (add.fixed && add.extra) { add.extra = false; const b = $('.extra-chip:not(.fixed-chip)'); if (b) { b.classList.remove('on'); b.setAttribute('aria-pressed', false); } } },
   setDate: el => { add.date = el.dataset.d; add.note = $('#note').value; setSheet(addHTML()); updateAmt(); updateSuggest(); },
   editExpense: el => {
     const e = state.expenses.find(x => x.id === el.dataset.id);
-    if (e) openAdd({ amount: e.amount, cat: catOf(e.cat).id, note: e.note, date: e.date, editId: e.id, source: e.source, sub: e.sub, extra: e.extra });
+    if (e) openAdd({ amount: e.amount, cat: catOf(e.cat).id, note: e.note, date: e.date, editId: e.id, source: e.source, sub: e.sub, extra: e.extra, fixed: isFixed(e) });
   },
   deleteExpense: () => deleteExpense(),
   capture: () => $('#fileImg').click(),
@@ -2683,7 +2782,8 @@ const actions = {
     checkBadges();
   },
   dismiss: el => { state.dismissed[el.dataset.k] = true; save(); render(); },
-  month: el => { ui.monthOffset = Math.min(0, ui.monthOffset + Number(el.dataset.d)); ui.cat = null; ui.day = null; render(); },
+  month: el => { ui.monthOffset = Math.min(0, ui.monthOffset + Number(el.dataset.d)); ui.cat = null; ui.day = null; ui.fv = null; render(); },
+  fvOpen: el => { ui.fv = ui.fv === el.dataset.k ? null : el.dataset.k; render(); },
   pickDay: el => {
     ui.day = ui.day === el.dataset.d ? null : el.dataset.d;
     render();
