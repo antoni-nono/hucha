@@ -1,0 +1,42 @@
+# Avisos de Hucha: una vez al día mira cuándo apuntaste algo por última vez
+# y, si llevas 3 o 7 días sin apuntar, manda una notificación al iPhone.
+# Gratis (Actions en repo público). Los logs son públicos: no imprimen nada personal.
+name: Avisos de Hucha
+
+on:
+  schedule:
+    - cron: '7 19 * * *'   # 20:07 en invierno, 21:07 en verano (hora de España)
+  workflow_dispatch:
+    inputs:
+      prueba:
+        description: 'Mandar ahora un aviso de prueba'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write   # para el paso «Mantener vivo»
+
+jobs:
+  avisar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/avisos
+      - name: Preparar
+        run: npm install --prefix .github/avisos --no-save --no-audit --no-fund --loglevel=error web-push@3.6.7
+      - name: Avisar si toca
+        run: node .github/avisos/enviar.mjs
+        env:
+          GIST_ID: ${{ secrets.GIST_ID }}
+          VAPID_PRIVATE: ${{ secrets.VAPID_PRIVATE }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PRUEBA: ${{ inputs.prueba }}
+      # GitHub apaga los procesos diarios de un repo sin cambios en 60 días; esto lo evita.
+      - name: Mantener vivo
+        if: always()
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/avisos.yml/enable" || true
+        env:
+          GH_TOKEN: ${{ github.token }}

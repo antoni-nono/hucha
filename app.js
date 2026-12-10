@@ -889,7 +889,7 @@ function viewHoy() {
   // Vuelves tras unos días sin apuntar: sin reproches, se empieza por hoy
   const logged = loggedDays(), lastLog = [...logged].filter(d => d < t).sort().pop();
   if (lastLog && diffDays(lastLog, t) >= 3 && !logged.has(t) && !state.dismissed['back' + t]) {
-    html += `<div class="card hint">👋 <b>¡Hola de nuevo!</b> No hace falta recuperar todo lo de estos días: empieza por hoy. Si algo gordo fue un imprevisto, márcalo con 🌧️ y va aparte.<button class="x" data-action="dismiss" data-k="back${t}" aria-label="Cerrar aviso">${ICON_X}</button></div>`;
+    html += `<div class="card hint">👋 <b>¡Hola de nuevo!</b> No hace falta recuperar todo lo de estos días: empieza por hoy. Si algo gordo fue un imprevisto, márcalo con 🌧️ y va aparte.<button class="btn primary w100 back-shot" data-action="capture">📸 Sube una captura del banco</button><button class="x" data-action="dismiss" data-k="back${t}" aria-label="Cerrar aviso">${ICON_X}</button></div>`;
   }
 
   if (b.hasBudget) {
@@ -1945,6 +1945,8 @@ function settingsHTML() {
 
     ${syncSettingsBlock()}
 
+    ${pushSettingsBlock()}
+
     <div class="section-title">Copias de seguridad</div>
     <p class="muted small">${sync.cfg ? 'Tus datos están en tus dispositivos sincronizados. Aun así, una copia de vez en cuando no sobra.' : 'Tus datos solo están en este dispositivo. Guarda una copia en iCloud Drive / Archivos de vez en cuando.'}${s.lastBackup ? ` Última: ${niceDate(s.lastBackup).toLowerCase()}.` : ''}</p>
     <div class="btn-row">
@@ -2227,6 +2229,7 @@ async function gh(path, token, opts = {}) {
 }
 async function readRemote(cfg) {
   const g = await gh(`/gists/${cfg.g}`, cfg.t);
+  sync.files = g.files || {};   // lo usan los avisos (ficheros avisos-*.json)
   const f = g.files && g.files[GIST_FILE];
   if (!f) return null;
   let text = f.content;
@@ -2333,6 +2336,7 @@ async function syncNow() {
     }
     if (!same(next, merged)) sync.again = true;
     sync.last = Date.now(); ok = true;
+    await pingRemote(cfg).catch(() => {});
   } catch (e) {
     sync.error = e.code || 'server';
     if (sync.error === 'offline' || sync.error === 'server') syncSoon(60000);
@@ -2451,6 +2455,112 @@ async function syncJoinGo() {
 function closeSyncSheet() {
   if (!state.settings.onboarded) { ob = { step: 0 }; openSheet(obHTML(), 'onboard'); }
   else openSheet(settingsHTML(), 'settings');
+}
+
+/* =====================================================================
+   Avisos (notificaciones) si llevas días sin apuntar
+   Hucha no puede despertarse sola. Cada dispositivo deja en el Gist un
+   fichero mínimo SIN cifrar «avisos-<id>.json» con solo el último día en que
+   apuntaste algo y, si activó los avisos, su «dirección» de notificaciones.
+   Un proceso diario de GitHub (.github/workflows/avisos.yml en el repo de la
+   web) lo lee y avisa a los PUSH_DAYS días. Ni importes ni comercios.
+   ===================================================================== */
+const VAPID_PUBLIC = 'BDfP15wg7sSJj8rS-sPi1Wzx1K2-uInuOfFy5280Wg2foFP4xhfrcKEaV-g4qF5ABRU79cLn3jTY5SheBvAWjs4';
+const PUSH_DAYS = [3, 7];               // días sin apuntar en los que avisa (luego, silencio)
+const DEV_KEY = 'hucha.dev';            // id de este dispositivo (solo local)
+const PUSH_KEY = 'hucha.push';          // suscripción de este dispositivo (solo local)
+const PING_KEY = 'hucha.pingSent';      // lo último que se subió, para no repetir
+const PING_PREFIX = 'avisos-';
+
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function deviceId() {
+  let d = null;
+  try { d = localStorage.getItem(DEV_KEY); if (!d) { d = uid(); localStorage.setItem(DEV_KEY, d); } } catch (e) { d = d || 'x'; }
+  return d;
+}
+/** Último día en que apuntaste algo (gasto a mano, captura, IA o «hoy no he gastado»). */
+function lastActiveDay() {
+  const t = todayISO();
+  let last = '';
+  for (const d of state.noSpend) if (d <= t && d > last) last = d;
+  for (const e of state.expenses) {
+    if (!HABIT_SOURCES.includes(e.source)) continue;
+    let d = e.ts ? toISO(new Date(e.ts)) : e.date;
+    if (e.date > d && e.date <= t) d = e.date;
+    if (d <= t && d > last) last = d;
+  }
+  return last || null;
+}
+/** ¿Algún OTRO dispositivo tiene los avisos encendidos? Entonces este también informa de cuándo apuntas. */
+function othersWantPings() {
+  const mine = PING_PREFIX + deviceId() + '.json';
+  return Object.entries(sync.files || {}).some(([n, f]) => {
+    if (!n.startsWith(PING_PREFIX) || n === mine) return false;
+    try { return !!JSON.parse(f.content).sub; } catch (e) { return false; }
+  });
+}
+async function pingRemote(cfg) {
+  const name = PING_PREFIX + deviceId() + '.json';
+  const sub = readJSON(PUSH_KEY);
+  const exists = !!(sync.files && sync.files[name]);
+  let content = null;
+  if (sub || othersWantPings()) {
+    content = JSON.stringify({ v: 1, last: lastActiveDay(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Madrid', sub });
+  }
+  const sent = localStorage.getItem(PING_KEY);
+  if (content === null ? !exists : (exists && sent === content)) return;
+  await gh(`/gists/${cfg.g}`, cfg.t, { method: 'PATCH', body: JSON.stringify({ files: { [name]: content === null ? null : { content } } }) });
+  try { if (content === null) localStorage.removeItem(PING_KEY); else localStorage.setItem(PING_KEY, content); } catch (e) { /* sin espacio */ }
+  if (sync.files) { if (content === null) delete sync.files[name]; else sync.files[name] = { content }; }
+}
+
+function pushSettingsBlock() {
+  const on = !!readJSON(PUSH_KEY);
+  const days = PUSH_DAYS[0];
+  let body;
+  if (!pushSupported()) {
+    body = isIOS() && !isStandalone()
+      ? '<p class="muted small">Para recibir avisos, abre Hucha desde su icono en la pantalla de inicio (no desde Safari).</p>'
+      : '<p class="muted small">Este navegador no permite avisos.</p>';
+  } else if (!sync.cfg) {
+    body = `<p class="muted small">Los avisos necesitan la sincronización activada (justo arriba): es lo que permite avisarte aunque no abras la app.</p>`;
+  } else if (!on && Notification.permission === 'denied') {
+    body = '<p class="muted small">Tienes los avisos bloqueados. Actívalos en <b>Ajustes del iPhone → Notificaciones → Hucha</b> y vuelve aquí.</p>';
+  } else {
+    body = `<button class="toggle-row" data-action="pushToggle" role="switch" aria-checked="${on}"><span class="grow"><b>🔔 Avísame si se me olvida</b><br><span class="muted small">Si llevas ${days} días sin apuntar, un aviso. Si sigues sin apuntar, otro a los ${PUSH_DAYS[1]} días. Y luego, silencio.</span></span><span class="switch ${on ? 'on' : ''}"></span></button>`;
+  }
+  return `<div class="section-title">Avisos</div>${body}`;
+}
+function urlB64ToBytes(s) {
+  const b = (s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(b), c => c.charCodeAt(0));
+}
+async function pushToggle() {
+  const btn = $('[data-action="pushToggle"]');
+  if (btn) btn.disabled = true;
+  try {
+    if (readJSON(PUSH_KEY)) {
+      const reg = await navigator.serviceWorker.ready;
+      const s = await reg.pushManager.getSubscription();
+      if (s) await s.unsubscribe().catch(() => {});
+      writeJSON(PUSH_KEY, null);
+      await pingRemote(sync.cfg).catch(() => {});
+      toast('🔕 Avisos apagados');
+    } else {
+      const perm = await Notification.requestPermission();   // primero: iOS exige que venga directo del toque
+      if (perm !== 'granted') { toast('Sin permiso no puedo avisarte. Puedes darlo en Ajustes del iPhone'); return; }
+      const reg = await navigator.serviceWorker.ready;
+      const s = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToBytes(VAPID_PUBLIC) });
+      const j = s.toJSON();
+      writeJSON(PUSH_KEY, { endpoint: j.endpoint, keys: j.keys });
+      try { await pingRemote(sync.cfg); toast(`🔔 Listo. Si un día se te olvida, te aviso a los ${PUSH_DAYS[0]} días`); }
+      catch (e) { toast('🔔 Activado. Se guardará en cuanto haya conexión'); syncSoon(5000); }
+    }
+  } catch (e) {
+    toast('No he podido activar los avisos en este dispositivo');
+  } finally {
+    if (sheetKind === 'settings') setSheet(settingsHTML());
+  }
 }
 
 /* =====================================================================
@@ -2740,6 +2850,7 @@ const actions = {
   syncJoin: () => openSheet(syncJoinHTML(), 'sync'),
   syncJoinGo: () => syncJoinGo(),
   syncNowBtn: () => syncNow(),
+  pushToggle: () => pushToggle(),
   syncCopy: async () => {
     const code = syncCode(sync.cfg);
     try { await navigator.clipboard.writeText(code); toast('📋 Código copiado. Pégalo en el otro dispositivo'); }

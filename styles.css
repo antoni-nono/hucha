@@ -125,6 +125,7 @@ p { margin: 0 0 12px; }
 .hero.is-warn .big-number { color: var(--warn); }
 .hero.is-good .big-number { color: var(--good); }
 .hint { background: var(--accent-soft); padding-right: 48px; }
+.hint .back-shot { display: block; width: calc(100% + 30px); margin-top: 12px; }   /* compensa el padding-right de .hint: queda centrado en la tarjeta */
 .hint .x, .card .x { position: absolute; top: 10px; right: 10px; width: 36px; height: 36px; border-radius: 50%; color: var(--muted); padding: 0; display: grid; place-items: center; }
 .tip-card { display: flex; gap: 12px; align-items: flex-start; text-align: left; width: 100%; }
 .tip-card .emoji { font-size: 28px; }
