@@ -2,6 +2,9 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
+  <!-- Solo se ejecuta código de esta web, y solo se habla con GitHub (sincronizar) y Anthropic (asistente) -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; manifest-src 'self'; connect-src 'self' https://api.github.com https://gist.githubusercontent.com https://api.anthropic.com; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Hucha</title>
   <meta name="description" content="Tu control de gastos mensual, sencillo y pensado para cerebros con TDAH.">

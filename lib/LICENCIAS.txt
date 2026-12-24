@@ -1,0 +1,8 @@
+Piezas de otros proyectos que usa Hucha, sin modificar:
+
+- tesseract.js 5.1.1 y tesseract.js-core 5.1.1 (lector de capturas) — Apache-2.0 — https://github.com/naptha/tesseract.js
+- @tesseract.js-data/spa 1.0.0 (diccionario de español) — MIT (paquete), Apache-2.0 (datos) — https://github.com/naptha/tessdata
+- SheetJS xlsx 0.20.3 (lector de Excel) — Apache-2.0 — https://sheetjs.com
+- @anthropic-ai/sdk 1.3.0 (asistente), empaquetado en un archivo con esbuild — licencia en https://github.com/anthropics/anthropic-sdk-typescript
+
+Texto de Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0

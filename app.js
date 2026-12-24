@@ -5,8 +5,12 @@
    ===================================================================== */
 
 const STORE_KEY = 'hucha.v1';
-const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-const XLSX_URL = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+/* Las piezas de otros proyectos van dentro de la web (carpeta lib/), nunca desde otra página:
+   así nadie de fuera puede cambiarlas. La CSP de index.html bloquea cualquier otra. */
+const libURL = f => new URL('lib/' + f, document.baseURI).href;
+const TESSERACT_DIR = 'tesseract-5.1.1';
+const TESSERACT_URL = libURL(TESSERACT_DIR + '/tesseract.min.js');
+const XLSX_URL = libURL('xlsx-0.20.3.full.min.js');
 
 /* ---------- Categorías ---------- */
 const CATS = [
@@ -307,6 +311,59 @@ const DEFAULT = () => ({
   weekly: {},     // { lunesISO: { done, goal } } revisión semanal
 });
 
+/* ---------- Datos que vienen de fuera (copia restaurada o nube) ----------
+   Cada dato conocido se deja en su tipo correcto, para que un archivo manipulado no pueda
+   colar código ni bloquear la app. Los datos normales salen idénticos (la mezcla entre
+   dispositivos depende de eso) y lo que no se conoce se conserva, por si es de una versión más nueva. */
+const isId = v => typeof v === 'string' && /^[\w-]{1,64}$/.test(v) && !(v in {});
+const isDay = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && toISO(fromISO(v)) === v;
+function cleanState(raw) {
+  const obj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+  const num = v => { const n = typeof v === 'number' ? v : parseAmount(v); return isFinite(n) ? n : 0; };
+  const str = (v, max = 5000) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '').slice(0, max);
+  const id = (v, o, i) => { if (isId(v)) return v; const t = String(v ?? '').replace(/[^\w-]/g, '').slice(0, 64); return isId(t) ? t : i === undefined ? undefined : 'sin-id-' + i; };   // siempre el mismo resultado: la mezcla se guía por el id
+  const cat = v => (isId(v) ? v : 'otros');
+  const day = (v, ts) => (isDay(v) ? v : typeof ts === 'number' && isDay(toISO(new Date(ts))) ? toISO(new Date(ts)) : todayISO());
+  const emoji = v => str(v, 16).replace(/[<>&"'`]/g, '') || '✨';
+  // fix(o, {campo: función}): solo toca los campos que existen
+  const fix = (o, rules, i) => { const out = { ...o }; delete out['__proto__']; for (const k in rules) if (k in out) { const v = rules[k](out[k], out, i); if (v === undefined) delete out[k]; else out[k] = v; } return out; };
+  const list = (v, need, rules) => (Array.isArray(v) ? v : []).filter(obj).map((o, i) => fix({ ...need, ...o }, rules, i));
+  const map = (v, okKey, val) => Object.fromEntries(Object.entries(obj(v) ? v : {}).filter(([k]) => !(k in {}) && okKey(k)).map(([k, x]) => [k, val(x)]).filter(([, x]) => x !== undefined));
+  const any = () => true;
+  const opt = test => v => (test(v) ? v : undefined);
+  const bool = v => !!v;
+  return fix(raw, {
+    settings: v => fix(obj(v) ? v : {}, {
+      income: num, saveGoal: num, hoursMonth: num, startDay: x => Math.min(31, Math.max(1, Math.round(num(x)) || 1)),
+      onboarded: bool, calm: bool, theme: opt(isId), accent: opt(isId), startedOn: opt(isDay), lastBackup: x => (isDay(x) ? x : null),
+    }),
+    expenses: v => list(v, { id: '', amount: 0, cat: 'otros', date: '' }, {
+      id, amount: num, cat, note: x => str(x), date: (x, o) => day(x, o.ts), ts: num, source: x => (isId(x) ? x : 'manual'),
+      recurringId: x => id(x), sub: opt(isId), extra: bool, fixed: opt(x => typeof x === 'boolean'),
+    }),
+    recurring: v => list(v, { id: '', name: '', amount: 0, cat: 'otros', day: 1 }, {
+      id, name: x => str(x), amount: num, cat, day: x => Math.min(31, Math.max(1, Math.round(num(x)) || 1)), created: opt(isDay),
+    }),
+    goals: v => list(v, { id: '', name: '', emoji: '🛟', target: 0, saved: 0 }, { id, name: x => str(x), emoji, target: num, saved: num, created: opt(isDay) }),
+    wishlist: v => list(v, { id: '', name: '', price: 0, created: 0, waitH: 48, status: 'waiting' }, {
+      id, name: x => str(x), price: num, created: num, waitH: num, status: x => (isId(x) ? x : 'waiting'), decided: num,
+    }),
+    ocioSubs: v => list(v, { id: '', name: '', emoji: '✨' }, { id, name: x => str(x), emoji }),
+    noSpend: v => (Array.isArray(v) ? v : []).filter(isDay),
+    merchantMap: v => map(v, any, opt(isId)),
+    merchantSub: v => map(v, any, opt(isId)),
+    fixedMap: v => map(v, any, opt(x => typeof x === 'boolean')),
+    badges: v => map(v, isId, x => (isDay(x) ? x : x ? todayISO() : undefined)),
+    dismissed: v => map(v, any, x => (x ? true : undefined)),
+    weekly: v => map(v, isDay, w => (obj(w) ? fix(w, {
+      done: bool,
+      goal: g => (obj(g) ? fix(g, { type: x => (isId(x) ? x : 'total'), cat, label: x => str(x), limit: num, target: x => Math.min(7, Math.max(1, Math.round(num(x)) || 1)) }) : null),
+    }) : undefined)),
+    resistedTotal: num,
+    mig: v => (obj(v) ? v : {}),
+  });
+}
+
 function load() {
   try {
     const raw = localStorage.getItem(STORE_KEY);
@@ -517,7 +574,7 @@ function weeklyCardHTML() {
   let body;
   if (g.type === 'zen') {
     body = `<div class="week-dots">${[...Array(g.target)].map((_, i) => `<i class="${i < p.v ? 'on' : ''}"></i>`).join('')}</div>
-      <div class="muted small">${p.done ? '¡Conseguido! ✨' : `Llevas ${p.v} de ${g.target}. Marca "Hoy no he gastado nada" cuando toque.`}</div>`;
+      <div class="muted small">${p.done ? '¡Conseguido! ✨' : `Llevas ${p.v} de ${esc(g.target)}. Marca "Hoy no he gastado nada" cuando toque.`}</div>`;
   } else {
     body = p.over ? `<div class="muted small" style="margin-top:6px">Esta semana se ha estirado un poco, y está bien: pasa. El lunes, semana nueva 🌱</div>`
       : `<div class="bar" style="margin:10px 0 6px"><i style="width:${Math.min(100, p.v / p.max * 100)}%"></i></div>
@@ -813,9 +870,9 @@ function shake(sel) { const el = $(sel); if (!el) return; el.classList.remove('s
 function listRows(arr) {
   return `<ul class="rows">${arr.map(e => {
     const c = catOf(e.cat);
-    return `<li><button class="row" data-action="editExpense" data-id="${e.id}">
+    return `<li><button class="row" data-action="editExpense" data-id="${esc(e.id)}">
       <span class="ico" style="background:${c.color}22">${c.emoji}</span>
-      <span class="row-main"><span class="row-title">${esc(e.note || c.name)}</span><span class="row-sub">${esc(c.name)}${(sb => (sb ? ` · ${sb.emoji} ${esc(sb.name)}` : ''))(subOf(e.cat, e.sub))}${e.extra ? ' · 🌧️ imprevisto' : ''}${SRC_ICON[e.source] || ''}${e.source !== 'fijo' && isFixed(e) ? ' · 🔁 fijo' : ''}</span></span>
+      <span class="row-main"><span class="row-title">${esc(e.note || c.name)}</span><span class="row-sub">${esc(c.name)}${(sb => (sb ? ` · ${esc(sb.emoji)} ${esc(sb.name)}` : ''))(subOf(e.cat, e.sub))}${e.extra ? ' · 🌧️ imprevisto' : ''}${SRC_ICON[e.source] || ''}${e.source !== 'fijo' && isFixed(e) ? ' · 🔁 fijo' : ''}</span></span>
       <span class="row-amt">${money(e.amount)}</span></button></li>`;
   }).join('')}</ul>`;
 }
@@ -1060,7 +1117,7 @@ function fixedVarHTML(ex, pend) {
     const r = gm.get(g.id) || { g, v: 0 }; r.v += e.amount; gm.set(g.id, r);
   }
   const varInner = vars.length
-    ? `<div class="sub-line">${[...gm.values()].sort((a, b) => b.v - a.v).map(x => `<span>${x.g.emoji} ${esc(x.g.name)} <b class="num">${moneyR(x.v)}</b></span>`).join('')}</div>`
+    ? `<div class="sub-line">${[...gm.values()].sort((a, b) => b.v - a.v).map(x => `<span>${esc(x.g.emoji)} ${esc(x.g.name)} <b class="num">${moneyR(x.v)}</b></span>`).join('')}</div>`
     : '<p class="muted small fv-empty">Aún no hay gastos variables este mes.</p>';
 
   const noFixed = !state.recurring.length;
@@ -1078,9 +1135,9 @@ function catDetail(items, allFixed = false) {
   const many = new Set(arr.map(e => catOf(e.cat).id)).size > 1;
   return `<ul class="cat-detail">${arr.map(e => {
     const d = fromISO(e.date), sb = subOf(e.cat, e.sub), ico = sb ? sb.emoji : many ? catOf(e.cat).emoji : '';
-    return `<li><button data-action="editExpense" data-id="${e.id}">
+    return `<li><button data-action="editExpense" data-id="${esc(e.id)}">
       <span class="cd-date">${d.getDate()} ${MONTHS_S[d.getMonth()]}</span>
-      <span class="cd-note">${ico ? ico + ' ' : ''}${esc(e.note || catOf(e.cat).name)}${!allFixed && isFixed(e) ? ' <span class="muted">🔁</span>' : ''}${e.extra ? ' <span class="muted">🌧️</span>' : ''}</span>
+      <span class="cd-note">${ico ? esc(ico) + ' ' : ''}${esc(e.note || catOf(e.cat).name)}${!allFixed && isFixed(e) ? ' <span class="muted">🔁</span>' : ''}${e.extra ? ' <span class="muted">🌧️</span>' : ''}</span>
       <b class="num">${money(e.amount)}</b></button></li>`;
   }).join('')}</ul>`;
 }
@@ -1096,7 +1153,7 @@ function groupLine(gid, items) {
   for (const e of items) { const k = part(e); const r = rows.get(k.id) || { s: k, v: 0 }; r.v += e.amount; rows.set(k.id, r); }
   const list = [...rows.values()].sort((a, b) => b.v - a.v);
   if (gid !== 'comida' && list.length === 1 && !list[0].s.id) return '';
-  return `<div class="sub-line">${list.map(x => `<span>${x.s.emoji} ${esc(x.s.name)} <b class="num">${moneyR(x.v)}</b></span>`).join('')}</div>`;
+  return `<div class="sub-line">${list.map(x => `<span>${esc(x.s.emoji)} ${esc(x.s.name)} <b class="num">${moneyR(x.v)}</b></span>`).join('')}</div>`;
 }
 
 /* ---------- Calendario: qué días gastas más ---------- */
@@ -1206,11 +1263,11 @@ function viewMetas() {
       const pct = Math.min(100, g.saved / g.target * 100);
       const done = g.saved >= g.target;
       return `<section class="card goal">
-        <div class="goal-top"><span class="goal-emoji">${g.emoji}</span><div><div class="goal-name">${esc(g.name)}</div><div class="muted small num">${money(g.saved)} de ${money(g.target)}</div></div>
-        <button class="goal-menu" data-action="goalMenu" data-id="${g.id}" aria-label="Opciones de la meta">⋯</button></div>
+        <div class="goal-top"><span class="goal-emoji">${esc(g.emoji)}</span><div><div class="goal-name">${esc(g.name)}</div><div class="muted small num">${money(g.saved)} de ${money(g.target)}</div></div>
+        <button class="goal-menu" data-action="goalMenu" data-id="${esc(g.id)}" aria-label="Opciones de la meta">⋯</button></div>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="bar-legend"><span>${done ? '🥳 ¡Conseguida!' : `${Math.round(pct)} %`}</span><span>${done ? '' : `faltan ${money(g.target - g.saved)}`}</span></div>
-        ${done ? '' : `<div class="goal-btns">${[10, 25, 50].map(n => `<button class="btn good" data-action="goalAdd" data-id="${g.id}" data-n="${n}">+${n} €</button>`).join('')}<button class="btn ghost" data-action="goalOther" data-id="${g.id}">Otra</button></div>`}
+        ${done ? '' : `<div class="goal-btns">${[10, 25, 50].map(n => `<button class="btn good" data-action="goalAdd" data-id="${esc(g.id)}" data-n="${n}">+${n} €</button>`).join('')}<button class="btn ghost" data-action="goalOther" data-id="${esc(g.id)}">Otra</button></div>`}
       </section>`;
     }).join('');
     html += `<button class="btn ghost w100" data-action="newGoal" style="margin-bottom:8px">＋ Nueva meta</button>
@@ -1230,8 +1287,8 @@ function viewMetas() {
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="muted small">${ready ? '¿Todavía lo quieres? Decide ahora.' : `Podrás decidir en ${fmtLeft(left)}. ¿Te sigue apeteciendo tanto?`}</div>
         <div class="btn-row">
-          ${ready ? `<button class="btn sm ghost" data-action="wishBuy" data-id="${w.id}">Sí, lo compro</button>` : ''}
-          <button class="btn sm good" data-action="wishResist" data-id="${w.id}">Ya no lo quiero 🎉</button>
+          ${ready ? `<button class="btn sm ghost" data-action="wishBuy" data-id="${esc(w.id)}">Sí, lo compro</button>` : ''}
+          <button class="btn sm good" data-action="wishResist" data-id="${esc(w.id)}">Ya no lo quiero 🎉</button>
         </div></div>`;
     }).join('')}
     <button class="btn primary w100" data-action="newWish" style="margin-top:12px">＋ Añadir antojo</button>
@@ -1279,7 +1336,7 @@ function addHTML() {
     <div class="date-chips">
       <button class="chip ${add.date === t ? 'on' : ''}" data-action="setDate" data-d="${t}">Hoy</button>
       <button class="chip ${add.date === y ? 'on' : ''}" data-action="setDate" data-d="${y}">Ayer</button>
-      <label class="chip ${custom ? 'on' : ''}">📅 ${custom ? niceDate(add.date) : 'Otro día'}<input type="date" id="addDate" value="${add.date}" max="${t}"></label>
+      <label class="chip ${custom ? 'on' : ''}">📅 ${custom ? niceDate(add.date) : 'Otro día'}<input type="date" id="addDate" value="${esc(add.date)}" max="${t}"></label>
     </div>
     <div class="extra-row"><button class="chip extra-chip ${add.extra ? 'on' : ''}" data-action="toggleExtra" aria-pressed="${add.extra}">🌧️ Imprevisto o gasto gordo</button>${add.source !== 'fijo' ? `<button class="chip extra-chip fixed-chip ${add.fixed ? 'on' : ''}" data-action="toggleFixed" aria-pressed="${add.fixed}">🔁 Fijo cada mes</button>` : ''}</div>
     <div class="keypad">
@@ -1299,7 +1356,7 @@ function editSubsHTML() {
   if (add.cat !== 'ocio') return '';
   const cur = add.sub || '';
   return `<div class="cat-label" style="margin-top:12px">Tipo de ocio</div><div class="edit-subs">
-    ${subsOf('ocio').map(s => `<button class="chip ${cur === s.id ? 'on' : ''}" data-action="editSub" data-sub="${s.id}">${s.emoji} ${esc(s.name)}</button>`).join('')}
+    ${subsOf('ocio').map(s => `<button class="chip ${cur === s.id ? 'on' : ''}" data-action="editSub" data-sub="${esc(s.id)}">${esc(s.emoji)} ${esc(s.name)}</button>`).join('')}
     <button class="chip ${!cur ? 'on' : ''}" data-action="editSub" data-sub="">🎉 Solo ocio</button>
     <button class="chip" data-action="editNewSub">＋ Otro tipo</button></div>`;
 }
@@ -1366,7 +1423,7 @@ function subPickHTML() {
     <h2>🎉 ¿Qué tipo de ocio?</h2>
     <p class="muted small">${money(addAmountNum())}${add.note ? ' · ' + esc(add.note) : ''}. Me acordaré para la próxima vez que vayas a ese sitio.</p>
     <div class="catgrid subgrid">
-      ${subsOf('ocio').map(s => `<button class="cat ${cur === s.id ? 'selected' : ''}" data-action="pickSub" data-sub="${s.id}"><span class="e">${s.emoji}</span>${esc(s.name)}</button>`).join('')}
+      ${subsOf('ocio').map(s => `<button class="cat ${cur === s.id ? 'selected' : ''}" data-action="pickSub" data-sub="${esc(s.id)}"><span class="e">${esc(s.emoji)}</span>${esc(s.name)}</button>`).join('')}
       <button class="cat ${add.editId && !cur ? 'selected' : ''}" data-action="pickSub" data-sub=""><span class="e">🎉</span>Solo ocio</button>
       <button class="cat ghost-cat" data-action="newSub"><span class="e">＋</span>Otro tipo</button>
     </div>`;
@@ -1688,6 +1745,7 @@ async function runOCR(files) {
   try {
     await loadScript(TESSERACT_URL);
     const worker = await Tesseract.createWorker('spa', 1, {
+      workerPath: libURL(TESSERACT_DIR + '/worker.min.js'), corePath: libURL(TESSERACT_DIR), langPath: libURL(TESSERACT_DIR), workerBlobURL: false,
       logger: m => {
         const bar = $('#loadBar');
         if (!bar) return;
@@ -1764,8 +1822,8 @@ function reviewHTML() {
         <input class="rv-note" data-rv="note" value="${esc(it.note)}" placeholder="Concepto">
         <input class="rv-amt" data-rv="amount" inputmode="decimal" value="${amountToStr(it.amount)}" aria-label="Importe"></div>
       <div class="rv-bottom"><select data-rv="cat" aria-label="Categoría">${CATS.map(c => `<option value="${c.id}" ${c.id === it.cat ? 'selected' : ''}>${c.emoji} ${c.name}</option>`).join('')}</select>
-        <input type="date" data-rv="date" value="${it.date}" aria-label="Fecha"></div>
-      ${it.cat === 'ocio' ? `<select class="rv-sub" data-rv="sub" aria-label="Tipo de ocio"><option value="">🎉 Ocio (sin especificar)</option>${subsOf('ocio').map(s => `<option value="${s.id}" ${s.id === it.sub ? 'selected' : ''}>${s.emoji} ${esc(s.name)}</option>`).join('')}<option value="__new">＋ Otro tipo…</option></select>` : ''}
+        <input type="date" data-rv="date" value="${esc(it.date)}" aria-label="Fecha"></div>
+      ${it.cat === 'ocio' ? `<select class="rv-sub" data-rv="sub" aria-label="Tipo de ocio"><option value="">🎉 Ocio (sin especificar)</option>${subsOf('ocio').map(s => `<option value="${esc(s.id)}" ${s.id === it.sub ? 'selected' : ''}>${esc(s.emoji)} ${esc(s.name)}</option>`).join('')}<option value="__new">＋ Otro tipo…</option></select>` : ''}
       ${it.dup ? '<div class="dup">⚠️ Puede que ya esté apuntado</div>' : ''}
     </div>`).join('')}
     <div class="sticky-save"><button class="btn primary w100" data-action="rvSave" ${n ? '' : 'disabled'}>Guardar ${n} ${n === 1 ? 'gasto' : 'gastos'}</button></div>`;
@@ -1914,15 +1972,15 @@ function settingsHTML() {
   return `${sheetHead('Ajustes')}
     <div class="section-title">Tu mes</div>
     <div class="grid2">
-      <label class="field"><span>Ingresos al mes</span><input data-setting="income" inputmode="decimal" placeholder="1500" value="${s.income || ''}"></label>
-      <label class="field"><span>Quiero ahorrar</span><input data-setting="saveGoal" inputmode="decimal" placeholder="150" value="${s.saveGoal || ''}"></label>
-      <label class="field"><span>Día de cobro</span><input data-setting="startDay" inputmode="numeric" placeholder="1" value="${s.startDay || 1}"></label>
-      <label class="field"><span>Horas de trabajo/mes</span><input data-setting="hoursMonth" inputmode="numeric" placeholder="160" value="${s.hoursMonth || 160}"></label>
+      <label class="field"><span>Ingresos al mes</span><input data-setting="income" inputmode="decimal" placeholder="1500" value="${esc(s.income || '')}"></label>
+      <label class="field"><span>Quiero ahorrar</span><input data-setting="saveGoal" inputmode="decimal" placeholder="150" value="${esc(s.saveGoal || '')}"></label>
+      <label class="field"><span>Día de cobro</span><input data-setting="startDay" inputmode="numeric" placeholder="1" value="${esc(s.startDay || 1)}"></label>
+      <label class="field"><span>Horas de trabajo/mes</span><input data-setting="hoursMonth" inputmode="numeric" placeholder="160" value="${esc(s.hoursMonth || 160)}"></label>
     </div>
     <p class="muted small">Presupuesto para gastar = ingresos − ahorro. Los gastos fijos salen de ahí.</p>
 
     <div class="section-title">Gastos fijos (se apuntan solos)</div>
-    <ul class="list-plain">${state.recurring.map(r => `<li><span style="font-size:22px">${catOf(r.cat).emoji}</span><span class="grow"><b>${esc(r.name)}</b><br><span class="muted small">Día ${r.day} · ${money(r.amount)}</span></span><button class="del" data-action="delRecurring" data-id="${r.id}" aria-label="Quitar">${ICON_X}</button></li>`).join('') || '<li class="muted small">Aún no tienes ninguno. Alquiler, móvil, gimnasio, Netflix…</li>'}</ul>
+    <ul class="list-plain">${state.recurring.map(r => `<li><span style="font-size:22px">${catOf(r.cat).emoji}</span><span class="grow"><b>${esc(r.name)}</b><br><span class="muted small">Día ${esc(r.day)} · ${money(r.amount)}</span></span><button class="del" data-action="delRecurring" data-id="${esc(r.id)}" aria-label="Quitar">${ICON_X}</button></li>`).join('') || '<li class="muted small">Aún no tienes ninguno. Alquiler, móvil, gimnasio, Netflix…</li>'}</ul>
     <div class="grid2">
       <label class="field"><span>Nombre</span><input id="rName" placeholder="Alquiler"></label>
       <label class="field"><span>Importe</span><input id="rAmount" inputmode="decimal" placeholder="650"></label>
@@ -2001,9 +2059,12 @@ async function importBackupFile(file) {
   try {
     const data = JSON.parse(await file.text());
     if (!data || !Array.isArray(data.expenses)) throw new Error('formato');
-    if (!confirm(`Esta copia tiene ${data.expenses.length} gastos. Se sustituirán tus datos actuales. ¿Seguro?`)) return;
-    const d = DEFAULT();
-    state = { ...d, ...data, settings: { ...d.settings, ...(data.settings || {}), onboarded: true } };
+    const d = DEFAULT(), clean = cleanState(data);
+    if (!confirm(`Esta copia tiene ${clean.expenses.length} gastos. Se sustituirán tus datos actuales. ¿Seguro?`)) return;
+    const before = state;
+    state = { ...d, ...clean, settings: { ...d.settings, ...(clean.settings || {}), onboarded: true } };
+    // Antes de guardar, comprobar que la app puede enseñarla; si no, se queda todo como estaba
+    try { viewHoy(); viewMes(); viewAhorro(); settingsHTML(); } catch (e) { state = before; throw e; }
     save(); applyTheme(); closeSheet(); render();
     toast('Copia restaurada ✅');
   } catch (e) { toast('Ese archivo no es una copia de Hucha'); }
@@ -2079,14 +2140,14 @@ function obHTML() {
       <button class="btn link" data-action="syncJoin">¿Ya usas Hucha en otro dispositivo? Vincular</button></div>`,
     () => `<div class="ob"><div class="ob-step">1 de 3</div><h2>¿Cuánto cobras al mes?</h2>
       <p class="muted">Más o menos. Sirve para calcular cuánto puedes gastar cada día.</p>
-      <div class="big-input"><input id="obIncome" inputmode="decimal" placeholder="1500" value="${s.income || ''}"><span>€</span></div>
+      <div class="big-input"><input id="obIncome" inputmode="decimal" placeholder="1500" value="${esc(s.income || '')}"><span>€</span></div>
       <button class="btn primary w100" data-action="obNext">Siguiente</button>
       <button class="btn link" data-action="obSkip">Prefiero no decirlo ahora</button></div>`,
     () => {
       const inc = s.income || 0, v = s.saveGoal || 0;
       return `<div class="ob"><div class="ob-step">2 de 3</div><h2>¿Cuánto quieres ahorrar al mes?</h2>
         <p class="muted">Lo apartamos primero, como si fuera un gasto fijo. Puedes cambiarlo cuando quieras.</p>
-        <div class="big-input"><input id="obSave" inputmode="decimal" placeholder="0" value="${v || ''}" aria-label="Ahorro al mes"><span>€</span></div>
+        <div class="big-input"><input id="obSave" inputmode="decimal" placeholder="0" value="${esc(v || '')}" aria-label="Ahorro al mes"><span>€</span></div>
         ${inc ? `<input type="range" id="obSlider" class="slider" min="0" max="${saveSliderMax(inc)}" step="5" value="${Math.min(v, saveSliderMax(inc))}" aria-label="Ahorro al mes">
           <p class="save-info" id="obSaveInfo">${saveInfo(v, inc)}</p>
           <div class="chips" id="obChips">${savePresets(inc).map(([l, x]) => `<button class="chip ${x === v ? 'on' : ''}" data-action="obSave" data-v="${x}">${l}<small>${moneyR(x)}</small></button>`).join('')}</div>
@@ -2097,7 +2158,7 @@ function obHTML() {
     () => `<div class="ob"><div class="ob-step">3 de 3</div><h2>¿Qué día cobras?</h2>
       <p class="muted">Tu "mes" empezará ese día. Desliza la ruleta.</p>
       ${dayWheelHTML(s.startDay || 1, 'ob')}
-      <p class="muted small" id="wheelInfo">${payDayInfo(s.startDay || 1)}</p>
+      <p class="muted small" id="wheelInfo">${esc(payDayInfo(s.startDay || 1))}</p>
       <button class="btn primary w100" data-action="obFinish">¡Listo!</button></div>`,
   ];
   return steps[ob.step]();
@@ -2124,7 +2185,7 @@ function obSaveChanged(v, from) {
 function dayWheelHTML(v, kind) {
   return `<div class="wheel">
     <div class="wheel-band" aria-hidden="true"><span>día</span></div>
-    <div class="wheel-list" data-wheel="${kind}" data-value="${v}" tabindex="0" role="listbox" aria-label="Día de cobro">
+    <div class="wheel-list" data-wheel="${kind}" data-value="${esc(v)}" tabindex="0" role="listbox" aria-label="Día de cobro">
       <div class="wheel-pad"></div>
       ${Array.from({ length: 31 }, (_, i) => `<div class="wheel-item" role="option" data-day="${i + 1}">${i + 1}</div>`).join('')}
       <div class="wheel-pad"></div>
@@ -2235,7 +2296,9 @@ async function readRemote(cfg) {
   let text = f.content;
   if (f.truncated) text = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
   if (!text || !text.trim().startsWith('{')) return null;
-  try { return await decryptState(text, cfg.k); } catch (e) { throw syncErr('key'); }
+  let data;
+  try { data = await decryptState(text, cfg.k); } catch (e) { throw syncErr('key'); }
+  return isObj(data) ? cleanState(data) : null;
 }
 async function writeRemote(cfg, data) {
   await gh(`/gists/${cfg.g}`, cfg.t, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: await encryptState(data, cfg.k) } } }) });
@@ -2569,7 +2632,7 @@ async function pushToggle() {
    ===================================================================== */
 const AI_STORE = 'hucha.ai';                 // { key, usd } (no se sincroniza)
 const AI_MODEL = 'claude-haiku-5-5';
-const AI_SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.3.0/+esm';
+const AI_SDK_URL = libURL('anthropic-sdk-1.3.0.min.js');
 const AI_CONSOLE = 'https://platform.claude.com';
 const AI_PRICE = { in: 0.10, out: 0.50 };    // $ por millón de tokens (Haiku 5.5, peticiones ≤ 100K)
 const AI_MAX_IMGS = 6;
@@ -2965,7 +3028,7 @@ const actions = {
   goalAdd: el => goalAdd(state.goals.find(x => x.id === el.dataset.id), Number(el.dataset.n)),
   goalOther: el => {
     const g = state.goals.find(x => x.id === el.dataset.id);
-    askNumber(`Añadir a ${g.emoji} ${g.name}`, n => goalAdd(g, n));
+    askNumber(esc(`Añadir a ${g.emoji} ${g.name}`), n => goalAdd(g, n));
   },
   askOk: () => { const n = parseAmount($('#askNum').value); if (!(n > 0)) { toast('Escribe una cantidad'); return; } closeSheet(); askNumber.cb(n); },
   // Lista de espera

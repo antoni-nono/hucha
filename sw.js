@@ -1,7 +1,8 @@
 /* Service worker: permite abrir Hucha sin conexión.
    Estrategia "primero red": si hay internet siempre carga la última versión;
    si no, usa la copia guardada. */
-const CACHE = 'hucha-v21';
+const CACHE = 'hucha-v22';
+const LIBS = 'hucha-lib-1';   // piezas de lib/: pesan mucho y llevan la versión en el nombre, así que se guardan aparte y no se vuelven a bajar
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
@@ -13,13 +14,23 @@ self.addEventListener('install', e => {
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== LIBS).map(k => caches.delete(k)))));
   self.clients.claim();
 });
 
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  if (url.pathname.startsWith(new URL('./lib/', self.registration.scope).pathname)) {
+    e.respondWith(caches.open(LIBS).then(async c => {
+      const hit = await c.match(e.request);
+      if (hit) return hit;
+      const res = await fetch(e.request);
+      if (res.ok) await c.put(e.request, res.clone());
+      return res;
+    }));
+    return;
+  }
   e.respondWith(
     // cache: 'no-cache' → comprueba siempre con el servidor (evita quedarse con una versión vieja)
     fetch(e.request, { cache: 'no-cache' })
