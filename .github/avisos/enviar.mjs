@@ -1,7 +1,7 @@
 // Avisos de Hucha. Lo ejecuta .github/workflows/avisos.yml una vez al día.
 // Lee del Gist los ficheros «avisos-<dispositivo>.json» que deja la app
-// ({ last: 'AAAA-MM-DD', tz, sub }) y, si llevas 3 o 7 días sin apuntar,
-// manda la notificación a cada dispositivo con los avisos encendidos.
+// ({ last: 'AAAA-MM-DD', cobro: 'AAAA-MM-DD', tz, sub }) y, si es día de cobro
+// o llevas 3 o 7 días sin apuntar, manda la notificación a cada dispositivo con los avisos encendidos.
 // Los logs del repo son públicos: aquí no se imprime nada personal.
 import { execFile } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
@@ -16,6 +16,7 @@ const MENSAJES = {
   3: 'Llevas 3 días sin apuntar. Con una captura del banco basta 📸',
   7: 'Hace una semana que no apuntas. Sin agobios: empieza por hoy con una captura 📸',
 };
+const COBRO_MSG = 'Hoy es día de cobro 💶 ¿Pasas ya tu ahorro, antes de gastar?';   // sw.js le pone el nombre de la meta
 const PRUEBA_MSG = '🔔 Así te llegarán los avisos. ¡Todo listo!';
 
 const { GIST_ID, VAPID_PRIVATE, GITHUB_TOKEN, PRUEBA, AHORA, ESPERA_MS } = process.env;
@@ -73,12 +74,15 @@ const pings = Object.entries(files)
 const subs = pings.map(p => p.sub).filter(s => s && s.endpoint && s.keys);
 if (!subs.length) { console.log('Nadie tiene los avisos encendidos.'); process.exit(0); }
 
-let mensaje = null;
+let mensaje = null, tipo;
 if (PRUEBA === 'true') mensaje = PRUEBA_MSG;
 else {
   const last = pings.map(p => p.last).filter(Boolean).sort().pop();
   const tz = (pings.find(p => p.sub) || {}).tz || 'Europe/Madrid';
-  if (last) mensaje = MENSAJES[Math.round((dia(hoyEn(tz)) - dia(last)) / 86400000)] || null;
+  // Próximo cobro por apartar. Un dispositivo sin abrir puede ir atrasado: manda la fecha más nueva.
+  const cobro = pings.map(p => p.cobro).filter(Boolean).sort().pop();
+  if (cobro === hoyEn(tz)) { mensaje = COBRO_MSG; tipo = 'cobro'; }
+  else if (last) mensaje = MENSAJES[Math.round((dia(hoyEn(tz)) - dia(last)) / 86400000)] || null;
 }
 if (!mensaje) { console.log('Hoy no toca avisar.'); process.exit(0); }
 
@@ -86,7 +90,7 @@ webpush.setVapidDetails(SITE, VAPID_PUBLIC, VAPID_PRIVATE);
 let ok = 0;
 for (const sub of subs) {
   try {
-    await webpush.sendNotification(sub, JSON.stringify({ title: 'Hucha', body: mensaje }), { TTL: 6 * 3600, urgency: 'normal' });
+    await webpush.sendNotification(sub, JSON.stringify({ title: 'Hucha', body: mensaje, tipo }), { TTL: 6 * 3600, urgency: 'normal' });
     ok++;
   } catch (e) {
     console.log(e.statusCode === 404 || e.statusCode === 410 ? 'Un dispositivo ya no acepta avisos (se apagaron o se borró la app).' : `Fallo al enviar (código ${e.statusCode || '?'}).`);

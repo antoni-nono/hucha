@@ -309,6 +309,7 @@ const DEFAULT = () => ({
   resistedTotal: 0,
   dismissed: {},
   weekly: {},     // { lunesISO: { done, goal } } revisión semanal
+  paydays: {},    // { inicioDelMesISO: { amount, goalId? } | { skip: true } } día de cobro: ahorro ya apartado
 });
 
 /* ---------- Datos que vienen de fuera (copia restaurada o nube) ----------
@@ -359,6 +360,7 @@ function cleanState(raw) {
       done: bool,
       goal: g => (obj(g) ? fix(g, { type: x => (isId(x) ? x : 'total'), cat, label: x => str(x), limit: num, target: x => Math.min(7, Math.max(1, Math.round(num(x)) || 1)) }) : null),
     }) : undefined)),
+    paydays: v => map(v, isDay, x => (obj(x) ? fix(x, { amount: num, goalId: opt(isId), skip: bool }) : undefined)),
     resistedTotal: num,
     mig: v => (obj(v) ? v : {}),
   });
@@ -642,6 +644,57 @@ function weekDone() {
   Object.keys(state.weekly).sort().slice(0, -12).forEach(k => delete state.weekly[k]);
   save(); closeSheet(); render(); confetti();
   toast(o ? '🎯 Intención guardada. ¡Buena semana!' : 'Revisión hecha. ¡Buena semana! 🌱');
+}
+
+/* =====================================================================
+   Día de cobro: apartar el ahorro antes de gastar.
+   La tarjeta sale PAY_DAYS días desde el día de cobro y luego se va sin reproches.
+   El dinero lo mueves tú en el banco; aquí solo se apunta en la meta.
+   ===================================================================== */
+const PAY_DAYS = 7;
+const moneyShort = n => (n % 1 ? money(n) : moneyR(n));   // 150 €, no 150,00 €
+const openGoals = () => state.goals.filter(g => g.saved < g.target);
+const payWanted = () => state.settings.onboarded && (state.settings.saveGoal > 0 || openGoals().length > 0);
+/** Inicio del mes con el ahorro aún por apartar, o null si no toca. */
+function payPending() {
+  const p = periodRange(0), st = state.settings.startedOn;
+  if (!payWanted() || (st && st > p.start) || diffDays(p.start, todayISO()) >= PAY_DAYS) return null;
+  // Una marca cercana también vale: si cambias el día de cobro en Ajustes, no se pide dos veces
+  return Object.keys(state.paydays).some(k => Math.abs(diffDays(k, p.start)) < 15) ? null : p.start;
+}
+const nextPayday = () => payPending() || periodRange(1).start;
+/** Meta que recibe el ahorro: la que acabas de elegir, la de la última vez o la primera sin acabar. */
+function payGoal() {
+  const open = openGoals(), last = Object.keys(state.paydays).sort().reverse().map(k => state.paydays[k].goalId).find(Boolean);
+  return open.find(g => g.id === ui.payGoal) || open.find(g => g.id === last) || open[0] || null;
+}
+function payCardHTML() {
+  const key = payPending();
+  if (!key) return '';
+  const n = state.settings.saveGoal, g = payGoal(), open = openGoals();
+  const dest = g ? `${esc(g.emoji)} ${esc(g.name)}` : 'tu cuenta de ahorro';
+  return `<section class="card pay">
+    <div class="label">${key === todayISO() ? '💶 Hoy es día de cobro' : '💶 ¿Ya has cobrado?'}</div>
+    <h3>Pasa ${n > 0 ? moneyShort(n) : 'algo'} a ${dest}</h3>
+    <p class="muted small">Hazlo en la app de tu banco y vuelve.${n > 0 ? ' Tu «Hoy puedes gastar» ya cuenta con ello.' : ''}</p>
+    ${open.length > 1 ? `<div class="chips">${open.map(x => `<button class="chip ${x === g ? 'on' : ''}" aria-pressed="${x === g}" data-action="payPick" data-id="${esc(x.id)}">${esc(x.emoji)} ${esc(x.name)}</button>`).join('')}</div>` : ''}
+    ${n > 0 ? '<button class="btn primary w100" data-action="payDone">Hecho, ya lo he pasado</button><button class="btn link" data-action="payOther">He pasado otra cantidad</button>'
+    : '<button class="btn primary w100" data-action="payOther">Apuntar cuánto he pasado</button>'}
+    ${g ? '' : '<button class="btn link" data-action="newGoal">🎯 Ponerle una meta a ese ahorro</button>'}
+    <button class="x" data-action="paySkip" aria-label="Este mes no">${ICON_X}</button>
+  </section>`;
+}
+function payDone(n) {
+  const key = payPending(), g = payGoal();
+  if (!key || !(n > 0)) return;
+  const id = g && g.id, add = v => { const x = state.goals.find(y => y.id === id); if (x) x.saved = Math.max(0, Math.round((x.saved + v) * 100) / 100); return x; };
+  const now = add(n);
+  state.paydays[key] = { amount: n, ...(id ? { goalId: id } : {}) };
+  Object.keys(state.paydays).sort().slice(0, -24).forEach(k => delete state.paydays[k]);
+  save(); render(); confetti();
+  toast(!now ? `🐷 ${moneyShort(n)} apartados. Lo demás ya es para vivir` : now.saved >= now.target ? `🥳 ¡Meta "${now.name}" conseguida!` : `${now.emoji} ${moneyShort(n)} más para ${now.name}`,
+    { undo: () => { add(-n); delete state.paydays[key]; } });
+  checkBadges();
 }
 
 /* =====================================================================
@@ -981,6 +1034,8 @@ function viewHoy() {
       <button class="btn primary w100" data-action="openSettings">Poner mis ingresos</button></section>`;
   }
 
+  html += payCardHTML();
+
   // Racha
   const st = streak(), days = logged;
   const mon = addDays(t, -((fromISO(t).getDay() + 6) % 7));
@@ -1272,6 +1327,12 @@ function viewMetas() {
     }).join('');
     html += `<button class="btn ghost w100" data-action="newGoal" style="margin-bottom:8px">＋ Nueva meta</button>
       <p class="muted small" style="text-align:center">Apunta aquí lo que pasas a tu cuenta de ahorro.</p>`;
+  }
+
+  // Día de cobro: si toca, la tarjeta; si no, cuándo será
+  if (payWanted()) {
+    const d = fromISO(nextPayday()), g = payGoal(), n = state.settings.saveGoal;
+    html += payCardHTML() || `<p class="muted small pay-next">💶 El ${d.getDate()} de ${MONTHS[d.getMonth()]}, al cobrar: ${n > 0 ? moneyShort(n) : 'algo'} para ${g ? `${esc(g.emoji)} ${esc(g.name)}` : 'tu ahorro'}</p>`;
   }
 
   // Lista de espera
@@ -2524,9 +2585,11 @@ function closeSyncSheet() {
    Avisos (notificaciones) si llevas días sin apuntar
    Hucha no puede despertarse sola. Cada dispositivo deja en el Gist un
    fichero mínimo SIN cifrar «avisos-<id>.json» con solo el último día en que
-   apuntaste algo y, si activó los avisos, su «dirección» de notificaciones.
-   Un proceso diario de GitHub (.github/workflows/avisos.yml en el repo de la
-   web) lo lee y avisa a los PUSH_DAYS días. Ni importes ni comercios.
+   apuntaste algo, tu próximo día de cobro (solo la fecha) y, si activó los
+   avisos, su «dirección» de notificaciones. Un proceso diario de GitHub
+   (.github/workflows/avisos.yml en el repo de la web) lo lee y avisa a los
+   PUSH_DAYS días y el día de cobro. Ni importes ni comercios ni metas: el
+   nombre de la meta se queda en el móvil y lo pone sw.js al llegar el aviso.
    ===================================================================== */
 const VAPID_PUBLIC = 'BDfP15wg7sSJj8rS-sPi1Wzx1K2-uInuOfFy5280Wg2foFP4xhfrcKEaV-g4qF5ABRU79cLn3jTY5SheBvAWjs4';
 const PUSH_DAYS = [3, 7];               // días sin apuntar en los que avisa (luego, silencio)
@@ -2534,6 +2597,12 @@ const DEV_KEY = 'hucha.dev';            // id de este dispositivo (solo local)
 const PUSH_KEY = 'hucha.push';          // suscripción de este dispositivo (solo local)
 const PING_KEY = 'hucha.pingSent';      // lo último que se subió, para no repetir
 const PING_PREFIX = 'avisos-';
+const LOCAL_CACHE = 'hucha-local';      // nota para sw.js (no puede leer localStorage)
+/** Deja en el propio móvil el nombre de la meta, para que el aviso del día de cobro la nombre. */
+async function noteForSW() {
+  const g = payGoal();
+  try { await (await caches.open(LOCAL_CACHE)).put('./aviso-local.json', new Response(JSON.stringify({ meta: g ? `${g.emoji} ${g.name}` : '' }))); } catch (e) { /* sin caché: el aviso sale sin nombre */ }
+}
 
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 function deviceId() {
@@ -2567,8 +2636,9 @@ async function pingRemote(cfg) {
   const sub = readJSON(PUSH_KEY);
   const exists = !!(sync.files && sync.files[name]);
   let content = null;
+  if (sub) await noteForSW();
   if (sub || othersWantPings()) {
-    content = JSON.stringify({ v: 1, last: lastActiveDay(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Madrid', sub });
+    content = JSON.stringify({ v: 1, last: lastActiveDay(), ...(payWanted() ? { cobro: nextPayday() } : {}), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Madrid', sub });
   }
   const sent = localStorage.getItem(PING_KEY);
   if (content === null ? !exists : (exists && sent === content)) return;
@@ -2590,7 +2660,7 @@ function pushSettingsBlock() {
   } else if (!on && Notification.permission === 'denied') {
     body = '<p class="muted small">Tienes los avisos bloqueados. Actívalos en <b>Ajustes del iPhone → Notificaciones → Hucha</b> y vuelve aquí.</p>';
   } else {
-    body = `<button class="toggle-row" data-action="pushToggle" role="switch" aria-checked="${on}"><span class="grow"><b>🔔 Avísame si se me olvida</b><br><span class="muted small">Si llevas ${days} días sin apuntar, un aviso. Si sigues sin apuntar, otro a los ${PUSH_DAYS[1]} días. Y luego, silencio.</span></span><span class="switch ${on ? 'on' : ''}"></span></button>`;
+    body = `<button class="toggle-row" data-action="pushToggle" role="switch" aria-checked="${on}"><span class="grow"><b>🔔 Avísame si se me olvida</b><br><span class="muted small">Si llevas ${days} días sin apuntar, un aviso. Si sigues sin apuntar, otro a los ${PUSH_DAYS[1]} días. Y luego, silencio. También el día que cobras, para apartar tu ahorro.</span></span><span class="switch ${on ? 'on' : ''}"></span></button>`;
   }
   return `<div class="section-title">Avisos</div>${body}`;
 }
@@ -3003,6 +3073,7 @@ const actions = {
     if (!confirm('¿Seguro del todo?')) return;
     sync.cfg = null; clearTimeout(sync.timer); writeJSON(SYNC_KEY, null); writeJSON(SYNC_BASE_KEY, null); // la copia en la nube no se toca
     delete aiCfg.key; delete aiCfg.usd; writeJSON(AI_STORE, null); ai = null;
+    if (window.caches) caches.delete(LOCAL_CACHE).catch(() => {});
     state = DEFAULT(); save(); closeSheet(); applyTheme(); render();
     ob = { step: 0 }; openSheet(obHTML(), 'onboard');
   },
@@ -3031,6 +3102,17 @@ const actions = {
     askNumber(esc(`Añadir a ${g.emoji} ${g.name}`), n => goalAdd(g, n));
   },
   askOk: () => { const n = parseAmount($('#askNum').value); if (!(n > 0)) { toast('Escribe una cantidad'); return; } closeSheet(); askNumber.cb(n); },
+  // Día de cobro
+  payPick: el => { ui.payGoal = el.dataset.id; render(); },
+  payDone: () => payDone(state.settings.saveGoal),
+  payOther: () => askNumber('¿Cuánto has pasado?', n => payDone(n)),
+  paySkip: () => {
+    const key = payPending();
+    if (!key) return;
+    state.paydays[key] = { skip: true };
+    save(); render();
+    toast('Vale, este mes no', { undo: () => { delete state.paydays[key]; } });
+  },
   // Lista de espera
   newWish: () => { wishWait = 48; openSheet(wishSheetHTML(), 'wish'); },
   wishWait: el => { const n = $('#wName').value, p = $('#wPrice').value; wishWait = Number(el.dataset.v); setSheet(wishSheetHTML()); $('#wName').value = n; $('#wPrice').value = p; },

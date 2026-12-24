@@ -524,3 +524,11 @@ select, .field select, .rv select {
 .fv-add p { margin: 0 0 10px; }
 .cat-detail .cd-note.pend { display: block; }
 .cat-detail .cd-note.pend small { display: block; font-size: 13px; }
+
+/* Día de cobro */
+.pay { text-align: center; }
+.pay .label { font-weight: 600; color: var(--muted); padding: 0 36px; }
+.pay h3 { margin: 6px 0; font-size: 21px; overflow-wrap: anywhere; }
+.pay .chips { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 12px 0; }
+.pay .btn.primary { margin-top: 12px; }
+.pay-next { text-align: center; margin: 10px 0 4px; }

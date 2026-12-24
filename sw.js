@@ -1,8 +1,9 @@
 /* Service worker: permite abrir Hucha sin conexión.
    Estrategia "primero red": si hay internet siempre carga la última versión;
    si no, usa la copia guardada. */
-const CACHE = 'hucha-v22';
+const CACHE = 'hucha-v23';
 const LIBS = 'hucha-lib-1';   // piezas de lib/: pesan mucho y llevan la versión en el nombre, así que se guardan aparte y no se vuelven a bajar
+const LOCAL = 'hucha-local';   // nota que deja app.js en el móvil: el nombre de la meta, para el aviso del día de cobro
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './manifest.webmanifest',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
@@ -14,7 +15,7 @@ self.addEventListener('install', e => {
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== LIBS).map(k => caches.delete(k)))));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => ![CACHE, LIBS, LOCAL].includes(k)).map(k => caches.delete(k)))));
   self.clients.claim();
 });
 
@@ -48,13 +49,16 @@ self.addEventListener('fetch', e => {
 self.addEventListener('push', e => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data && e.data.text() }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'Hucha', {
-    body: d.body || '¿Apuntamos lo de estos días? Con una captura basta 📸',
+  const meta = d.tipo === 'cobro'
+    ? caches.open(LOCAL).then(c => c.match('./aviso-local.json')).then(r => (r ? r.json() : {})).then(j => j.meta || '').catch(() => '')
+    : Promise.resolve('');
+  e.waitUntil(meta.then(m => self.registration.showNotification(d.title || 'Hucha', {
+    body: (m && `Hoy es día de cobro 💶 ¿Pasas ya el ahorro para ${m}?`) || d.body || '¿Apuntamos lo de estos días? Con una captura basta 📸',
     icon: './icons/icon-192.png',
     badge: './icons/icon-192.png',
     tag: 'hucha-aviso',
     data: { url: './' },
-  }));
+  })));
 });
 
 self.addEventListener('notificationclick', e => {
