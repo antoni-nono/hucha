@@ -475,9 +475,12 @@ function periodBudget(p) {
   return full;
 }
 
-function budgetInfo() {
+/** Cuentas del mes en curso. plus: un gasto imaginario, para saber cómo quedarían (no se guarda). */
+function budgetInfo(plus) {
   const s = state.settings, p = periodRange(0), t = todayISO();
-  const all = inRange(p), ex = daily(all), spent = sum(ex);
+  const all = inRange(p);
+  if (plus && plus.date >= p.start && plus.date <= p.end) all.push(plus);
+  const ex = daily(all), spent = sum(ex);
   const spentToday = sum(ex.filter(e => e.date === t && !isFixed(e)));   // un fijo que llega hoy no se come el "Hoy puedes gastar"
   const extra = sum(all.filter(e => e.extra));
   const budget = periodBudget(p);
@@ -1445,7 +1448,7 @@ function addHTML() {
       </div>
       <button class="icon-btn" data-action="closeSheet" aria-label="Cerrar">${ICON_X}</button>
     </div>
-    <div class="amt-wrap" id="amtWrap"><span class="amt" id="amt">0</span><span class="amt-cur">€</span><div class="hours" id="hours"></div></div>
+    <div class="amt-wrap" id="amtWrap"><span class="amt" id="amt">0</span><span class="amt-cur">€</span><div class="after" id="after" aria-live="polite"></div><div class="hours" id="hours"></div></div>
     <input id="note" class="note-input" placeholder="¿Dónde o qué? (opcional)" value="${esc(add.note)}" autocomplete="off" enterkeyhint="done">
     <div class="date-chips">
       <button class="chip ${add.date === t ? 'on' : ''}" data-action="setDate" data-d="${t}">Hoy</button>
@@ -1486,6 +1489,7 @@ function editSelect(cat) {
 function setFixedChip(v) {
   add.fixed = v;
   const b = $('.fixed-chip'); if (b) { b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); }
+  updateAfter();
 }
 function saveEdit() {
   if (!add.cat) { toast('Elige una categoría 👆'); return; }
@@ -1497,8 +1501,19 @@ function updateAmt() {
   el.textContent = add.amount || '0';
   $('#amtWrap').classList.toggle('empty', !add.amount);
   $('#hours').textContent = hoursText(addAmountNum());
+  updateAfter();
   // Si el importe es grande, se sugiere (sin insistir) marcarlo como imprevisto
   $('.extra-chip')?.classList.toggle('nudge', !add.extra && addAmountNum() >= Math.max(100, periodBudget(periodRange(0)) * 0.08));
+}
+function updateAfter() { const el = $('#after'); if (el && add) el.textContent = afterText(addAmountNum()); }
+/** Cómo quedaría tu día con este gasto: la misma cifra que verás luego en Hoy. Nada si no cambia o si el mes ya se ha estirado. */
+function afterText(n) {
+  if (!n || add.editId) return '';
+  const now = budgetInfo(), b = budgetInfo({ amount: n, cat: 'otros', date: add.date, extra: add.extra, fixed: add.fixed, source: add.source });
+  if (!now.hasBudget || now.remaining <= 0 || b.remaining === now.remaining) return '';
+  if (b.remaining <= 0) return 'Se llevaría lo que queda de mes';
+  if (b.todayLeft < 0) return `Desde mañana te quedarían ${moneyR(b.remaining / (b.daysLeft - 1))} al día`;
+  return `Hoy te quedarían ${moneyR(b.todayLeft)}`;
 }
 function hoursText(n) {
   const s = state.settings;
@@ -3077,8 +3092,8 @@ const actions = {
   pickSub: el => pickCat('ocio', el.dataset.sub),
   subBack: () => { setSheet(addHTML()); updateAmt(); updateSuggest(); },
   newSub: () => { const id = newSub(); if (id) pickCat('ocio', id); },
-  toggleExtra: el => { add.extra = !add.extra; el.classList.toggle('on', add.extra); el.classList.remove('nudge'); el.setAttribute('aria-pressed', add.extra); if (add.extra && add.fixed) { setFixedChip(false); add.fixedTouched = true; } },
-  toggleFixed: () => { setFixedChip(!add.fixed); add.fixedTouched = true; if (add.fixed && add.extra) { add.extra = false; const b = $('.extra-chip:not(.fixed-chip)'); if (b) { b.classList.remove('on'); b.setAttribute('aria-pressed', false); } } },
+  toggleExtra: el => { add.extra = !add.extra; el.classList.toggle('on', add.extra); el.classList.remove('nudge'); el.setAttribute('aria-pressed', add.extra); if (add.extra && add.fixed) { setFixedChip(false); add.fixedTouched = true; } updateAfter(); },
+  toggleFixed: () => { setFixedChip(!add.fixed); add.fixedTouched = true; if (add.fixed && add.extra) { add.extra = false; const b = $('.extra-chip:not(.fixed-chip)'); if (b) { b.classList.remove('on'); b.setAttribute('aria-pressed', false); } } updateAfter(); },
   setDate: el => { add.date = el.dataset.d; add.note = $('#note').value; setSheet(addHTML()); updateAmt(); updateSuggest(); },
   editExpense: el => {
     const e = state.expenses.find(x => x.id === el.dataset.id);

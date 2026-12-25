@@ -254,9 +254,10 @@ p { margin: 0 0 12px; }
 /* ---------- Apuntar gasto ---------- */
 .add-tools { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
 .amt-wrap { text-align: center; padding: 0; }
-.amt { font-size: 50px; font-weight: 800; letter-spacing: -2px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.amt { font-size: 50px; font-weight: 800; letter-spacing: -2px; font-variant-numeric: tabular-nums; line-height: 1.02; }
 .amt-wrap.empty .amt { color: var(--muted); opacity: .5; }
 .amt-cur { font-size: 30px; font-weight: 700; color: var(--muted); margin-left: 4px; }
+.after { min-height: 20px; font-size: 15px; font-weight: 700; color: var(--accent); }
 .hours { min-height: 18px; font-size: 13px; color: var(--muted); }
 .shake { animation: shake .35s; }
 @keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
@@ -268,7 +269,7 @@ p { margin: 0 0 12px; }
 .chip.on small { color: inherit; opacity: .8; }
 .chip input[type="date"] { position: absolute; inset: 0; opacity: 0; width: 100%; }
 .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 10px; }
-.key { height: 48px; border-radius: 14px; background: var(--track); font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.key { height: 44px; border-radius: 14px; background: var(--track); font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .key:active { background: var(--accent-soft); transform: scale(.96); }
 .cat-label { text-align: center; font-size: 14px; font-weight: 700; color: var(--muted); margin-bottom: 8px; }
 .catgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }

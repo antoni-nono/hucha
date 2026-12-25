@@ -1,7 +1,7 @@
 /* Service worker: permite abrir Hucha sin conexión.
    Estrategia "primero red": si hay internet siempre carga la última versión;
    si no, usa la copia guardada. */
-const CACHE = 'hucha-v24';
+const CACHE = 'hucha-v25';
 const LIBS = 'hucha-lib-1';   // piezas de lib/: pesan mucho y llevan la versión en el nombre, así que se guardan aparte y no se vuelven a bajar
 const LOCAL = 'hucha-local';   // nota que deja app.js en el móvil: los nombres de la meta y de los antojos, para los avisos
 const ASSETS = [
