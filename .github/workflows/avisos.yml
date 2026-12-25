@@ -1,11 +1,11 @@
 # Avisos de Hucha: una vez al día mira cuándo apuntaste algo por última vez
-# y, si llevas 3 o 7 días sin apuntar, manda una notificación al iPhone.
+# y, si llevas 3 o 7 días sin apuntar, es día de cobro o un antojo ya ha esperado, manda una notificación al iPhone.
 # Gratis (Actions en repo público). Los logs son públicos: no imprimen nada personal.
 name: Avisos de Hucha
 
 on:
   schedule:
-    - cron: '7 19 * * *'   # 20:07 en invierno, 21:07 en verano (hora de España)
+    - cron: '7 19 * * *'   # 20:07 en invierno, 21:07 en verano (hora de España). Si la cambias, cambia también AVISO_UTC en app.js
   workflow_dispatch:
     inputs:
       prueba:

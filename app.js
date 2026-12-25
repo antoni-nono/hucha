@@ -300,7 +300,7 @@ const DEFAULT = () => ({
   fixedMap: {},   // comercio → true (fijo cada mes) / false (variable), aprendido al marcarlo
   recurring: [],  // {id, name, amount, cat, day, created}
   goals: [],      // {id, name, emoji, target, saved, created}
-  wishlist: [],   // {id, name, price, created, waitH, status: waiting|bought|resisted, decided}
+  wishlist: [],   // {id, name, price, created, waitH, status: waiting|bought|resisted, decided, offer?, moved?, goalId?}  offer = ofrecer pasar el dinero a una meta; moved = lo que ya has pasado, y a cuál
   noSpend: [],    // fechas ISO marcadas como "hoy no he gastado"
   merchantMap: {},
   merchantSub: {},  // comercio → tipo de ocio aprendido
@@ -347,7 +347,7 @@ function cleanState(raw) {
     }),
     goals: v => list(v, { id: '', name: '', emoji: '🛟', target: 0, saved: 0 }, { id, name: x => str(x), emoji, target: num, saved: num, created: opt(isDay) }),
     wishlist: v => list(v, { id: '', name: '', price: 0, created: 0, waitH: 48, status: 'waiting' }, {
-      id, name: x => str(x), price: num, created: num, waitH: num, status: x => (isId(x) ? x : 'waiting'), decided: num,
+      id, name: x => str(x), price: num, created: num, waitH: num, status: x => (isId(x) ? x : 'waiting'), decided: num, offer: bool, moved: num, goalId: opt(isId),
     }),
     ocioSubs: v => list(v, { id: '', name: '', emoji: '✨' }, { id, name: x => str(x), emoji }),
     noSpend: v => (Array.isArray(v) ? v : []).filter(isDay),
@@ -684,16 +684,69 @@ function payCardHTML() {
     <button class="x" data-action="paySkip" aria-label="Este mes no">${ICON_X}</button>
   </section>`;
 }
+/** Suma (o resta) a una meta por su id. Devuelve la meta, o undefined si no hay. */
+function addToGoal(id, v) {
+  const g = state.goals.find(x => x.id === id);
+  if (g) g.saved = Math.max(0, Math.round((g.saved + v) * 100) / 100);
+  return g;
+}
 function payDone(n) {
   const key = payPending(), g = payGoal();
   if (!key || !(n > 0)) return;
-  const id = g && g.id, add = v => { const x = state.goals.find(y => y.id === id); if (x) x.saved = Math.max(0, Math.round((x.saved + v) * 100) / 100); return x; };
-  const now = add(n);
+  const id = g && g.id, now = addToGoal(id, n);
   state.paydays[key] = { amount: n, ...(id ? { goalId: id } : {}) };
   Object.keys(state.paydays).sort().slice(0, -24).forEach(k => delete state.paydays[k]);
   save(); render(); confetti();
   toast(!now ? `🐷 ${moneyShort(n)} apartados. Lo demás ya es para vivir` : now.saved >= now.target ? `🥳 ¡Meta "${now.name}" conseguida!` : `${now.emoji} ${moneyShort(n)} más para ${now.name}`,
-    { undo: () => { add(-n); delete state.paydays[key]; } });
+    { undo: () => { addToGoal(id, -n); delete state.paydays[key]; } });
+  checkBadges();
+}
+
+/* =====================================================================
+   Antojos que acaban en una meta
+   Al decir «Ya no lo quiero» sale una tarjeta que ofrece pasar ese dinero a
+   una meta. Se guarda en el antojo (offer) para que siga ahí si sales a la
+   app del banco y vuelves. A los WISH_DAYS días se va sola.
+   ===================================================================== */
+const WISH_DAYS = 7;
+const wishReadyAt = w => w.created + w.waitH * 3600e3;
+const wishOffer = () => (openGoals().length ? state.wishlist.filter(w => w.offer && w.status === 'resisted' && Date.now() - w.decided < WISH_DAYS * 864e5).sort((a, b) => b.decided - a.decided)[0] : null) || null;
+/** Antojo que ya se puede decidir. En Hoy sale WISH_DAYS días; luego espera en Ahorro sin insistir. */
+const wishReady = () => state.wishlist.filter(w => w.status === 'waiting' && !state.dismissed['wish' + w.id] && (ms => ms >= 0 && ms < WISH_DAYS * 864e5)(Date.now() - wishReadyAt(w))).sort((a, b) => wishReadyAt(a) - wishReadyAt(b))[0] || null;
+function wishOfferHTML() {
+  const w = wishOffer();
+  if (!w) return '';
+  const g = payGoal(), open = openGoals();
+  return `<section class="card pay wish-offer">
+    <div class="label">🛡️ Te quedas con ${moneyShort(w.price)}</div>
+    <h3>¿Los pasas a ${esc(g.emoji)} ${esc(g.name)}?</h3>
+    <p class="muted small">Hazlo en la app de tu banco y vuelve.</p>
+    ${open.length > 1 ? `<div class="chips">${open.map(x => `<button class="chip ${x === g ? 'on' : ''}" aria-pressed="${x === g}" data-action="payPick" data-id="${esc(x.id)}">${esc(x.emoji)} ${esc(x.name)}</button>`).join('')}</div>` : ''}
+    <button class="btn primary w100" data-action="wishMove" data-id="${esc(w.id)}">Hecho, ya los he pasado</button><button class="btn link" data-action="wishMoveOther" data-id="${esc(w.id)}">He pasado otra cantidad</button>
+    <button class="x" data-action="wishKeep" data-id="${esc(w.id)}" aria-label="No, gracias">${ICON_X}</button>
+  </section>`;
+}
+function wishReadyHTML() {
+  const w = wishReady();
+  return !w ? '' : `<section class="card pay wish-ready">
+    <div class="label">⏳ Ya puedes decidir</div>
+    <h3>${esc(w.name)} · ${moneyShort(w.price)}</h3>
+    <p class="muted small">Ha pasado el tiempo. ¿Todavía lo quieres?</p>
+    <div class="btn-row"><button class="btn ghost" data-action="wishBuy" data-id="${esc(w.id)}">Sí, lo compro</button><button class="btn good" data-action="wishResist" data-id="${esc(w.id)}">Ya no lo quiero</button></div>
+    <button class="x" data-action="dismiss" data-k="wish${esc(w.id)}" aria-label="Ahora no: sigue en Ahorro">${ICON_X}</button>
+  </section>`;
+}
+function wishMove(id, n) {
+  const w = state.wishlist.find(x => x.id === id), g = payGoal();
+  if (!w || !w.offer || !g || !(n > 0)) return;
+  const gid = g.id, now = addToGoal(gid, n);
+  delete w.offer; w.moved = n; w.goalId = gid;
+  save(); render(); confetti();
+  toast(now.saved >= now.target ? `🥳 ¡Meta "${now.name}" conseguida!` : `${now.emoji} ${moneyShort(n)} más para ${now.name}`, { undo: () => {
+    addToGoal(gid, -n);
+    const x = state.wishlist.find(y => y.id === id);
+    if (x) { x.offer = true; delete x.moved; delete x.goalId; }
+  } });
   checkBadges();
 }
 
@@ -1034,7 +1087,7 @@ function viewHoy() {
       <button class="btn primary w100" data-action="openSettings">Poner mis ingresos</button></section>`;
   }
 
-  html += payCardHTML();
+  html += payCardHTML() + (wishOfferHTML() || wishReadyHTML());
 
   // Racha
   const st = streak(), days = logged;
@@ -1295,7 +1348,7 @@ function viewPistas() {
 /* =====================================================================
    Vista: METAS (metas, lista de espera y logros)
    ===================================================================== */
-function waitLeft(w) { return w.created + w.waitH * 3600e3 - Date.now(); }
+function waitLeft(w) { return wishReadyAt(w) - Date.now(); }
 function fmtLeft(ms) {
   const h = Math.ceil(ms / 3600e3);
   if (h >= 48) return `${Math.ceil(h / 24)} días`;
@@ -1337,7 +1390,7 @@ function viewMetas() {
 
   // Lista de espera
   const waiting = state.wishlist.filter(w => w.status === 'waiting').sort((a, b) => waitLeft(a) - waitLeft(b));
-  html += `<div class="section-title">Lista de espera ⏳</div><section class="card">
+  html += `<div class="section-title">Lista de espera ⏳</div>${wishOfferHTML()}<section class="card">
     <p class="muted small">¿Te ha dado un antojo? Déjalo aquí en vez de comprarlo. Cuando pase el tiempo, decides con la cabeza fría.</p>
     ${state.resistedTotal > 0 ? `<div class="resisted"><span class="e">🛡️</span><span>Has evitado gastar ${money(state.resistedTotal)}</span></div>` : ''}
     ${waiting.map(w => {
@@ -2180,7 +2233,7 @@ function askNumber(title, onOk) {
 let wishWait = 48;
 function wishSheetHTML() {
   return `${sheetHead('Nuevo antojo')}
-    <p class="muted small">Apúntalo aquí en lugar de comprarlo ahora. Te aviso cuando pase el tiempo para que decidas con calma.</p>
+    <p class="muted small">Apúntalo aquí en lugar de comprarlo ahora. ${avisosOn() ? 'Cuando pase el tiempo te llega un aviso, por la tarde-noche, y decides con calma.' : 'Cuando pase el tiempo te lo pregunto en Hoy, y decides con calma.'}</p>
     <label class="field"><span>¿Qué quieres comprar?</span><input id="wName" placeholder="Zapatillas nuevas"></label>
     <label class="field"><span>¿Cuánto cuesta?</span><input id="wPrice" inputmode="decimal" placeholder="80"></label>
     <div class="field"><span>¿Cuánto esperamos?</span><div class="btn-row">${[[24, '24 h'], [48, '48 h'], [168, '1 semana'], [720, '30 días']].map(([h, l]) => `<button class="btn sm ${wishWait === h ? 'primary' : 'ghost'}" data-action="wishWait" data-v="${h}">${l}</button>`).join('')}</div></div>
@@ -2585,11 +2638,12 @@ function closeSyncSheet() {
    Avisos (notificaciones) si llevas días sin apuntar
    Hucha no puede despertarse sola. Cada dispositivo deja en el Gist un
    fichero mínimo SIN cifrar «avisos-<id>.json» con solo el último día en que
-   apuntaste algo, tu próximo día de cobro (solo la fecha) y, si activó los
-   avisos, su «dirección» de notificaciones. Un proceso diario de GitHub
-   (.github/workflows/avisos.yml en el repo de la web) lo lee y avisa a los
-   PUSH_DAYS días y el día de cobro. Ni importes ni comercios ni metas: el
-   nombre de la meta se queda en el móvil y lo pone sw.js al llegar el aviso.
+   apuntaste algo, tu próximo día de cobro y los días en que un antojo ya ha
+   esperado (solo las fechas) y, si activó los avisos, su «dirección» de
+   notificaciones. Un proceso diario de GitHub (.github/workflows/avisos.yml en
+   el repo de la web) lo lee y avisa a los PUSH_DAYS días, el día de cobro y al
+   cumplirse la espera de un antojo. Ni importes ni comercios ni nombres: el de
+   la meta y el del antojo se quedan en el móvil y los pone sw.js al llegar el aviso.
    ===================================================================== */
 const VAPID_PUBLIC = 'BDfP15wg7sSJj8rS-sPi1Wzx1K2-uInuOfFy5280Wg2foFP4xhfrcKEaV-g4qF5ABRU79cLn3jTY5SheBvAWjs4';
 const PUSH_DAYS = [3, 7];               // días sin apuntar en los que avisa (luego, silencio)
@@ -2598,10 +2652,30 @@ const PUSH_KEY = 'hucha.push';          // suscripción de este dispositivo (sol
 const PING_KEY = 'hucha.pingSent';      // lo último que se subió, para no repetir
 const PING_PREFIX = 'avisos-';
 const LOCAL_CACHE = 'hucha-local';      // nota para sw.js (no puede leer localStorage)
-/** Deja en el propio móvil el nombre de la meta, para que el aviso del día de cobro la nombre. */
+const AVISO_UTC = [19, 7];              // hora del proceso diario: la misma que el cron de avisos.yml
+/** Día en que toca avisar de un antojo: el del primer proceso diario tras cumplirse la espera (con las 6 h que resta enviar.mjs). */
+function wishDay(w) {
+  const r = wishReadyAt(w), d = new Date(r);
+  let run = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), ...AVISO_UTC);
+  if (run < r) run += 864e5;
+  return toISO(new Date(run - 6 * 3600e3));
+}
+/** Antojos en espera por día de aviso: { 'AAAA-MM-DD': [nombres] }, de hoy en adelante. */
+function wishDays() {
+  const out = {}, t = todayISO();
+  for (const w of state.wishlist) {
+    if (w.status !== 'waiting') continue;
+    const d = wishDay(w);
+    if (isDay(d) && d >= t) (out[d] = out[d] || []).push(w.name);
+  }
+  return out;
+}
+/** ¿Hay algún dispositivo tuyo que vaya a recibir avisos? */
+const avisosOn = () => !!sync.cfg && (!!readJSON(PUSH_KEY) || othersWantPings());
+/** Deja en el propio móvil los nombres (meta y antojos), para que los avisos los digan. */
 async function noteForSW() {
   const g = payGoal();
-  try { await (await caches.open(LOCAL_CACHE)).put('./aviso-local.json', new Response(JSON.stringify({ meta: g ? `${g.emoji} ${g.name}` : '' }))); } catch (e) { /* sin caché: el aviso sale sin nombre */ }
+  try { await (await caches.open(LOCAL_CACHE)).put('./aviso-local.json', new Response(JSON.stringify({ meta: g ? `${g.emoji} ${g.name}` : '', antojos: wishDays() }))); } catch (e) { /* sin caché: el aviso sale sin nombre */ }
 }
 
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
@@ -2635,14 +2709,14 @@ async function pingRemote(cfg) {
   const name = PING_PREFIX + deviceId() + '.json';
   const sub = readJSON(PUSH_KEY);
   const exists = !!(sync.files && sync.files[name]);
-  let content = null;
+  let content = null, antojos = Object.keys(wishDays()).sort().slice(0, 20);
   if (sub) await noteForSW();
   if (sub || othersWantPings()) {
-    content = JSON.stringify({ v: 1, last: lastActiveDay(), ...(payWanted() ? { cobro: nextPayday() } : {}), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Madrid', sub });
+    content = JSON.stringify({ v: 1, last: lastActiveDay(), ...(payWanted() ? { cobro: nextPayday() } : {}), ...(antojos.length ? { antojos } : {}), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Madrid', sub });
   }
   const sent = localStorage.getItem(PING_KEY);
   if (content === null ? !exists : (exists && sent === content)) return;
-  await gh(`/gists/${cfg.g}`, cfg.t, { method: 'PATCH', body: JSON.stringify({ files: { [name]: content === null ? null : { content } } }) });
+  await gh(`/gists/${cfg.g}`, cfg.t, { method: 'PATCH', body: JSON.stringify({ files: { [name]: content === null ? null : { content: JSON.stringify({ ...JSON.parse(content), t: Date.now() }) } } }) });   // t: cuál es la nota más reciente, si hay varios dispositivos
   try { if (content === null) localStorage.removeItem(PING_KEY); else localStorage.setItem(PING_KEY, content); } catch (e) { /* sin espacio */ }
   if (sync.files) { if (content === null) delete sync.files[name]; else sync.files[name] = { content }; }
 }
@@ -2660,7 +2734,7 @@ function pushSettingsBlock() {
   } else if (!on && Notification.permission === 'denied') {
     body = '<p class="muted small">Tienes los avisos bloqueados. Actívalos en <b>Ajustes del iPhone → Notificaciones → Hucha</b> y vuelve aquí.</p>';
   } else {
-    body = `<button class="toggle-row" data-action="pushToggle" role="switch" aria-checked="${on}"><span class="grow"><b>🔔 Avísame si se me olvida</b><br><span class="muted small">Si llevas ${days} días sin apuntar, un aviso. Si sigues sin apuntar, otro a los ${PUSH_DAYS[1]} días. Y luego, silencio. También el día que cobras, para apartar tu ahorro.</span></span><span class="switch ${on ? 'on' : ''}"></span></button>`;
+    body = `<button class="toggle-row" data-action="pushToggle" role="switch" aria-checked="${on}"><span class="grow"><b>🔔 Avísame si se me olvida</b><br><span class="muted small">Si llevas ${days} días sin apuntar, un aviso. Si sigues sin apuntar, otro a los ${PUSH_DAYS[1]} días. Y luego, silencio. También el día que cobras y cuando un antojo ya ha esperado.</span></span><span class="switch ${on ? 'on' : ''}"></span></button>`;
   }
   return `<div class="section-title">Avisos</div>${body}`;
 }
@@ -3125,11 +3199,26 @@ const actions = {
   },
   wishResist: el => {
     const w = state.wishlist.find(x => x.id === el.dataset.id);
+    if (!w || w.status !== 'waiting') return;
+    const { id, price } = w, total = v => { state.resistedTotal = Math.max(0, Math.round((state.resistedTotal + v) * 100) / 100); };
     w.status = 'resisted'; w.decided = Date.now();
-    state.resistedTotal = Math.round((state.resistedTotal + w.price) * 100) / 100;
+    if (openGoals().length) w.offer = true;   // tarjeta para pasar el dinero a una meta
+    total(price);
     save(); render(); confetti();
-    toast(`🛡️ ${money(w.price)} que siguen siendo tuyos`, { undo: () => { w.status = 'waiting'; state.resistedTotal -= w.price; } });
+    toast(w.offer ? '🛡️ ¡Antojo superado!' : `🛡️ ${money(price)} que siguen siendo tuyos`, { undo: () => {
+      const x = state.wishlist.find(y => y.id === id);
+      if (x) { x.status = 'waiting'; delete x.decided; delete x.offer; total(-price); }
+    } });
     checkBadges();
+  },
+  wishMove: el => { const w = state.wishlist.find(x => x.id === el.dataset.id); if (w) wishMove(w.id, w.price); },
+  wishMoveOther: el => { const { id } = el.dataset; askNumber('¿Cuánto has pasado?', n => wishMove(id, n)); },
+  wishKeep: el => {
+    const { id } = el.dataset, w = state.wishlist.find(x => x.id === id);
+    if (!w) return;
+    delete w.offer;
+    save(); render();
+    toast('Vale. Siguen siendo tuyos igual', { undo: () => { const x = state.wishlist.find(y => y.id === id); if (x) x.offer = true; } });
   },
   wishBuy: el => {
     // Se marca como comprado al guardar el gasto (si cierras la hoja, sigue en la lista)
