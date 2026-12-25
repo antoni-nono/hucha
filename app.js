@@ -2320,7 +2320,7 @@ function exportCSV() {
 /* Apariencia (guía de diseño): un solo acento por modo. Se guarda en settings.theme (auto | light | dark), solo en este dispositivo.
    Los antiguos colores a elegir (settings.accent) ya no se usan; el dato se deja donde está. */
 const LOOKS = [['auto', 'Automático', 'auto'], ['light', 'Luz', 'sol'], ['dark', 'Noche', 'luna']];
-const LOOK_BG = { light: '#F7F5F0', dark: '#171D1A' };   // --bg de cada modo, para la barra de estado del móvil
+const LOOK_BG = { light: '#F6F6F4', dark: '#111111' };   // --bg de cada modo, para la barra de estado del móvil
 const lookNow = () => (LOOKS.some(l => l[0] === state.settings.theme) ? state.settings.theme : 'auto');
 function applyTheme() {
   const h = document.documentElement, t = lookNow();
