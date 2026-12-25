@@ -8,8 +8,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Hucha</title>
   <meta name="description" content="Tu control de gastos mensual, sencillo y pensado para cerebros con TDAH.">
-  <meta name="theme-color" content="#f4f3ee" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#101614" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F7F5F0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171D1A" media="(prefers-color-scheme: dark)">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -22,17 +22,17 @@
 <body>
   <header class="topbar">
     <div id="topTitle" class="top-title"></div>
-    <button class="icon-btn" data-action="openSettings" aria-label="Ajustes"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+    <button class="icon-btn" data-action="openSettings" aria-label="Ajustes"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
   </header>
 
   <main id="view" class="view"></main>
 
   <nav class="tabbar" aria-label="Secciones">
-    <button data-tab="hoy"><span aria-hidden="true">🏠</span>Hoy</button>
-    <button data-tab="mes"><span aria-hidden="true">📊</span>Mes</button>
-    <button class="fab" data-action="openAdd" aria-label="Apuntar gasto"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M12 4.5v15M4.5 12h15" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>
-    <button class="tab-ai" data-action="aiOpen"><span aria-hidden="true">✨</span>Asistente</button>
-    <button data-tab="ahorro"><span aria-hidden="true">🐷</span>Ahorro</button>
+    <button data-tab="hoy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-5.5h4V20"/></svg>Hoy</button>
+    <button data-tab="mes"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 6h15v13.5h-15zM4.5 10h15M8.5 3.8v3.7M15.5 3.8v3.7M8.5 13.5h.01M12 13.5h.01M15.5 13.5h.01M8.5 16.5h.01M12 16.5h.01"/></svg>Mes</button>
+    <button class="fab" data-action="openAdd" aria-label="Apuntar gasto"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button class="tab-ai" data-action="aiOpen"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15V16h-8l-4 3.5V16h-3zM8 9.2h8M8 12.3h5"/></svg>Asistente</button>
+    <button data-tab="ahorro"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5C5 9.2 8 7 11.5 7H15l2.5-2v3.2c.9.7 1.5 1.5 1.9 2.5H21v4h-2.2a6 6 0 0 1-1.8 1.9v2.9h-2.5V18h-4v1.5H8v-2.7a5.3 5.3 0 0 1-3-4.3zM5 12c-1.2 0-2-.7-2-2M9.5 9.7c1-.4 2.5-.4 3.5 0M16 11.7h.01"/></svg>Ahorro</button>
   </nav>
 
   <div id="sheetRoot" class="sheet-root"></div>

@@ -1,7 +1,7 @@
 /* Service worker: permite abrir Hucha sin conexión.
    Estrategia "primero red": si hay internet siempre carga la última versión;
    si no, usa la copia guardada. */
-const CACHE = 'hucha-v25';
+const CACHE = 'hucha-v26';
 const LIBS = 'hucha-lib-1';   // piezas de lib/: pesan mucho y llevan la versión en el nombre, así que se guardan aparte y no se vuelven a bajar
 const LOCAL = 'hucha-local';   // nota que deja app.js en el móvil: los nombres de la meta y de los antojos, para los avisos
 const ASSETS = [
@@ -53,12 +53,13 @@ self.addEventListener('push', e => {
     ? caches.open(LOCAL).then(c => c.match('./aviso-local.json')).then(r => (r ? r.json() : {})).catch(() => ({}))
     : Promise.resolve({});
   const texto = n => {
-    if (d.tipo === 'cobro') return n.meta && `Hoy es día de cobro 💶 ¿Pasas ya el ahorro para ${n.meta}?`;
+    if (d.tipo === 'cobro') return n.meta && `Hoy es día de cobro. ¿Pasas ya el ahorro para ${n.meta}?`;
     const a = (d.tipo === 'antojo' && n.antojos && n.antojos[d.dia]) || [];
-    return a.length === 1 ? `⏳ Ya puedes decidir: ${a[0]}. ¿Todavía lo quieres?` : a.length ? `⏳ Ya puedes decidir sobre ${a.length} antojos. ¿Todavía los quieres?` : '';
+    return a.length === 1 ? `Ya puedes decidir: ${a[0]}. ¿Todavía lo quieres?` : a.length ? `Ya puedes decidir sobre ${a.length} antojos. ¿Todavía los quieres?` : '';
   };
+  const sinEmojis = s => String(s).replace(/\p{Extended_Pictographic}[\u{FE0F}\u{200D}\u{1F3FB}-\u{1F3FF}\p{Extended_Pictographic}]*/gu, '').replace(/ +/g, ' ').trim() || String(s);   // como en la app: los datos no cambian, solo lo que se enseña
   e.waitUntil(nota.then(n => self.registration.showNotification(d.title || 'Hucha', {
-    body: texto(n) || d.body || '¿Apuntamos lo de estos días? Con una captura basta 📸',
+    body: sinEmojis(texto(n) || d.body || '¿Apuntamos lo de estos días? Con una captura basta'),
     icon: './icons/icon-192.png',
     badge: './icons/icon-192.png',
     tag: d.tipo === 'antojo' ? 'hucha-antojo' : 'hucha-aviso',   // si coinciden cobro y antojo, uno no tapa al otro
